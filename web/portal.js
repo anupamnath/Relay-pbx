@@ -133,7 +133,7 @@ function usersPanel() {
   return (
     head(
       "Users & access",
-      (admin() && !demo ? `<a href="/forwarding?t=${encodeURIComponent(S.t)}">Customer accounts</a> ` : "") + (write ? btn("newuser", "Add user", "UserPlus", "primary") : ""),
+      (admin() ? `<a href="${demo?"/customer.html":"/forwarding"}?t=${encodeURIComponent(S.t)}">Customer accounts</a> ` : "") + (write ? btn("newuser", "Add user", "UserPlus", "primary") : ""),
       "Manage sign-in, permissions and assigned phone numbers for each person.",
     ) +
     `<div class="accessStats card">${[
@@ -347,7 +347,7 @@ async function saveUser(f) {
   }
   if (row.line && !row.numbers.includes("*") && !row.numbers.includes(row.line))
     row.numbers.push(row.line);
-  row.customer = admin() && d.get("preset")==="Forwarding";
+  row.customer = admin() && (d.get("preset")==="Forwarding" || (!row.edit && !row.line && row.grants.includes("forward.create") && row.grants.every(g=>["forward","external","history","export"].includes(g.split(".")[0]))));
   await mutate("member", row, "User access saved");
 }
 async function portalAction(a, k) {
@@ -531,7 +531,7 @@ function forwardingPanel() {
         ? btn("add:forward", "Add forwarding", "Plus", "primary") + btn("bulkForward", "Bulk update", "Layers3")
         : can("forward.write") ? btn("bulkForward", "Bulk update", "Layers3") : "",
       "Choose where calls ring and how to handle missed calls.",
-    ) + tabs() + (admin() && !S.ip_forward ? '<p class="desc">IP forwarding is disabled at the service level. Configure approved networks and enable it in the server environment.</p>' : "") +
+    ) + tabs() + (admin() ? `<section class="card" style="padding:18px;margin:12px 0"><h2>Customer forwarding</h2><p>Add a carrier, IP route and TFNs, then assign them to a customer. Number forwarding below is for direct PBX rules.</p><a class="setupLink" href="${demo?"/customer.html":"/forwarding"}?t=${encodeURIComponent(S.t)}">Forwarding setup</a> ${btn("add:froute","Add IP route","Plus")} ${btn("add:did","Add TFN / DID","Plus")}</section>`:"") + (admin() && !S.ip_forward ? '<p class="desc">IP forwarding is disabled at the service level. Configure approved networks and enable it in the server environment.</p>' : "") +
     `<div class="accessStats card">${[
       ["Assigned numbers", assigned.length, "Hash"],
       [

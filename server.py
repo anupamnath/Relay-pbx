@@ -392,6 +392,8 @@ class Server:
                 interpreter=profile_view(db, t) if admin else {},
                 pstn=p.pstn,
                 ip_forward=forwarding_enabled(),
+                forwarding_pending=not admin and customer.legacy(a),
+                forward_networks=os.getenv("RELAY_FORWARD_NETWORKS","") if admin else "",
                 calls=calls,
                 cdr=history,
                 ledger=db.logs(t, "ledger") if can("billing") else [],
@@ -465,7 +467,9 @@ class Server:
                         ),
                     )
                 return json_response({"ok": True})
-            permit(db.get(t, "customer", actor))
+            if not db.get(t, "customer", actor):
+                permit(customer.legacy(a) and (op=="view" or
+                    (op=="edit" and x.get("kind")!="binding" and allows(a,"forward.write"))))
             if op == "view":
                 return json_response(customer.view(self.pbx, t, actor))
             if op == "invoice":
@@ -678,17 +682,16 @@ class Server:
                 if profile:
                     permit(admin)
                     previous = db.get(t, "member", profile["id"])
-                    for field in (
-                        "routes",
-                        "route_groups",
-                        "numbers",
-                        "grants",
-                        "line",
-                    ):
+                    for field in ("grants","line"):
                         x[field] = previous[field]
+                    for field in ("numbers","routes","route_groups"):
+                        x.setdefault(field,previous[field])
+                if profile and not x.get("enabled", True):
+                    for field in ("numbers","routes","route_groups"):
+                        x[field]=previous[field]
                 result = save_member(db, t, a, x)
                 i = result["id"]
-                if x.get("customer") and not profile:
+                if x.get("customer") or (profile and result["enabled"]):
                     permit(admin)
                     customer.assigned(db, t, dict(x, user=i))
             elif action == "save":

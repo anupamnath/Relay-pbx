@@ -1,6 +1,8 @@
 # Relay customer forwarding · 0.4
 
-Use the source installation in [Deployment](DEPLOYMENT.md) on an isolated test network. Back up the entire data directory before upgrading. Existing members retain their original login until configured. Do not point the public internet at the PBX listeners.
+[Start here for TFNs, IP routes, customer access and testing](FORWARDING-SETUP.md)
+
+Use the source installation in [Deployment](DEPLOYMENT.md) on an isolated test network. Back up the entire data directory before upgrading. Eligible older forwarding accounts see the customer menu while their original rules remain in force until setup. Do not point the public internet at the PBX listeners.
 
 ## Administrator
 

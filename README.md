@@ -12,6 +12,8 @@
 [![Deployment](https://img.shields.io/badge/deployment-Linux%20x86%E2%80%9364-334155)](docs/DEPLOYMENT.md)
 [![Status](https://img.shields.io/badge/status-private%20pilot-amber)](docs/SCOPE.md)
 
+[**Set up forwarding from start to finish, with screenshots**](docs/FORWARDING-SETUP.md)
+
 [Quick start](#quick-start) · [How it works](#how-relay-works) · [Tutorials](#tutorials) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
 
 > **Every connection matters. Build the bridge, not the barriers.**

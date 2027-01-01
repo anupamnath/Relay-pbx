@@ -821,3 +821,5 @@ tr:nth-child(3n) .identity .avatar {
     gap: 2px;
   }
 }
+
+.setupLink{display:inline-block;background:#146854;color:white!important;padding:10px 14px;border-radius:8px;font-weight:600;text-decoration:none} @media(max-width:850px){header .setupLink{display:none}}

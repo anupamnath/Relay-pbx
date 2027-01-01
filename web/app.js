@@ -225,10 +225,10 @@ function shell() {
              .join("")
        : "";
    })
-   .join("")}</nav>
+   .join("")}${admin()?`<a class="nav" href="${demo?"/customer.html":"/forwarding"}?t=${encodeURIComponent(S.t)}">${icon("Users")}Forwarding setup</a>`:""}</nav>
  <div class="user"><div class="avatar">${esc(name[0])}</div><div class="grow"><b>${esc(name)}</b><small>${admin() ? "System admin" : esc(S.me.line ? "Ext. " + S.me.line : S.user)}</small></div>${!demo ? btn("logout","Sign out","","plain") : ""}${mini(demo ? "reset" : "logout", demo ? "RefreshCw" : "LogOut", demo ? "Reset preview" : "Sign out")}</div></aside>
  <main class="main"><header><div class="row">${mini("menu", "PanelLeft", "Toggle navigation")}<span class="divider"></span>${btn("workspaces", esc(workspace().name) + icon("ChevronDown", 15), "Building2", "plain ws")}</div>
- <div class="row actions">${demo ? (admin() ? btn("preview", "Preview", "Info", "preview") : btn("adminview", "Admin view", "ArrowLeft", "preview")) : ""}
+ <div class="row actions">${admin() ? `<a class="setupLink" href="${demo?"/customer.html":"/forwarding"}?t=${encodeURIComponent(S.t)}">Forwarding setup</a>` : ""}${demo ? (admin() ? btn("preview", "Preview", "Info", "preview") : btn("adminview", "Admin view", "ArrowLeft", "preview")) : ""}
  <span class="status"><i></i>${demo ? "Sample data" : "Server online"}</span>
  <span class="divider"></span>${mini("global", "Search", "Search the console")}${can("phone") ? btn("phone", "<span>Agent desk</span>", "Headset", "primary dial") : ""}</div></header>
  <div id="body"></div></main></div>`;
@@ -259,7 +259,9 @@ async function refresh(force = false) {
           ? "?after=" + encodeURIComponent(S.watermark)
           : ""),
     );
-    if(data.customer){location.replace("/forwarding");return;}
+    if(data.customer || (data.forwarding_pending && !new URLSearchParams(location.search).has("legacy"))){
+      location.replace((demo?"/customer.html":"/forwarding")+"?t="+encodeURIComponent(data.t));return;
+    }
     if (data.cdr === null && S) data.cdr = S.cdr;
     let reset = !S || !$("#body") || data.t !== S.t || S.user !== data.user;
     S = data;

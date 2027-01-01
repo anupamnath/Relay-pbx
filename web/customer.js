@@ -41,7 +41,7 @@ const groups = {
     "Buyer groups",
     "Call vendors",
   ],
-  Analytics: [
+  "Reports & analytics": [
     "Reports",
     "Consolidated report",
     "CDRs",
@@ -118,6 +118,19 @@ function form(title, fields, save) {
     }
   };
 }
+function provision(kind){
+  const port=input("port","SIP port",5060,"number",'required min="1024" max="65535"');
+  const label=input("name","Display name");
+  const peer=input("host","IPv4 address")+port;
+  const fields={
+    trunk:input("id","Carrier ID")+label+peer+input("caller","Verified caller ID (+E.164)"),
+    froute:input("id","Route ID")+label+peer+input("price","USD per minute (0 for unmetered)",0,"number",'required min="0" step="0.000001"')+input("limit","Concurrent calls",10,"number")+`<p>Host allowlist · ${esc(s.forward_networks||"Empty — set RELAY_FORWARD_NETWORKS and restart Relay")}</p>`,
+    did:input("id","TFN / DID exactly as delivered, including +")+label+choose("trunk","Inbound carrier",s.trunk.filter(v=>v.enabled&&v.inbound))+input("target","PBX destination before assignment / after release")+'<p>Use an internal extension, IVR or queue. Customer campaigns take over once assigned.</p>',
+    member:input("name","Customer name")+input("id","Email","","email")+(window.sandboxPBX?"":input("password","Initial password","","password",'required minlength="12" autocomplete="new-password"'))
+  };
+  if(kind==="did"&&!s.trunk.some(t=>t.enabled&&t.inbound))return fail(Error("Add an inbound carrier first."));
+  form(({trunk:"Add inbound carrier",froute:"Add IP route",did:"Add TFN / DID",member:"Add forwarding customer"})[kind],fields[kind],x=>kind==="member"?api("member",{...x,customer:true,enabled:true,numbers:[],routes:[],route_groups:[],grants:["forward","forward.create","forward.write"]}):api("save",{...x,kind,enabled:true,inbound:kind==="trunk"}))
+}
 function adminForm(user, credit) {
   let m = s.members.find((v) => v.id === user),
     a = d.accounts.find((v) => v.id === user);
@@ -152,6 +165,7 @@ function edit(id) {
   let fields = ["buyer", "vendor", "flow", "target"].includes(k)
     ? input("name", "Name", v.name)
     : "";
+  if (k === "target" && !d.routes.length)return fail(Error("No active route. Ask the administrator to assign an IP route in Forwarding setup."));
   if (k === "target")
     fields +=
       input(
@@ -184,6 +198,7 @@ function edit(id) {
     fields +=
       choose("flow", "Route " + id + " to campaign", d.flow, v.flow, true) +
       choose("vendor", "Call vendor", d.vendor, v.vendor, true);
+  if (k === "link" && (!d.target.length || !d.flow.length))return fail(Error("Create at least one target and campaign before linking them."));
   if (k === "link") {
     fields +=
       choose("flow", "Campaign", d.flow, v.flow || campaign) +
@@ -268,14 +283,17 @@ function render() {
       "<h4>ADMINISTRATION</h4>" +
       btn("Customer accounts", "go", "Customer accounts", "on");
     section.innerHTML =
-      '<h1>Customer accounts</h1><div class="row"><a href="/#users">Users</a><a href="/#forward">Routes &amp; IPs</a><a href="/#did">Provision TFNs</a></div><p>Create a forwarding-only user in Users & access. Configure gateways in Forwarding → Routes and provision TFNs in Phone numbers.</p>' +
+      `<h1>Forwarding setup</h1><article><h2>Provision numbers and gateways</h2><div class="row">${btn("Add inbound carrier","provision","trunk")}${btn("Add IP route","provision","froute")}${btn("Add TFN / DID","provision","did")}</div><p>${esc(s.trunk.length)} carriers · ${esc(s.froute.length)} IP routes · ${esc(s.did.length)} numbers</p>${!s.ip_forward?"<p>IP calling is off. Set RELAY_IP_FORWARD=1 and RELAY_FORWARD_NETWORKS on the host, then restart.</p>":""}<a href="/?t=${encodeURIComponent(s.t)}#forward">Manage routes and groups</a></article>
+      <div class="row"><h2>Customer accounts</h2>${btn("Add forwarding customer","provision","member","primary")}</div><p>Choose Set up for a legacy forwarding account. Use Assignments to select numbers and routes. The user must sign in again.</p>` +
       table(
-        ["Account", "TFNs", "Balance", "Actions"],
+        ["Account", "Portal", "TFNs", "Routes / groups", "Balance", "Actions"],
         s.members.map((m) => {
           let a = d.accounts.find((r) => r.id === m.id);
           return [
             esc(m.id),
-            a?.numbers.length ?? "—",
+            a?"Forwarding":"PBX",
+            esc(a?.numbers.join(", ")||"—"),
+            esc([...(m.routes||[]),...(m.route_groups||[])].join(", ")||"—"),
             a ? usd(a.balance) : "—",
             btn(a ? "Assignments" : "Set up", "assign", m.id) +
               (a ? btn("Add balance", "credit", m.id) : ""),
@@ -518,6 +536,11 @@ function render() {
       rows.map((row) => row.map(esc)),
     );
   }
+  if(page==="Dashboard"){
+    const steps=[["Targets",d.target.length],["Campaigns",d.flow.length],["Campaign targets",d.link.length],["Phone numbers",d.binding.some(b=>b.flow&&b.enabled)]];
+    html=`<article><h2>Set up inbound calls</h2>${!d.routes.length||!d.binding.length?"<p>Ask the admin to assign an active route and a TFN under Forwarding setup.</p>":""}<div class="row">${steps.map(([n,done])=>btn((done?"✓ ":"")+n,"go",n,done?"":"primary")).join(" → ")}</div></article>`+html;
+  }
+  if(s.forwarding_pending) html='<article><h2>Legacy PBX rules still handle your calls</h2><p>You can prepare campaigns here. Ask the administrator to open Forwarding setup → Set up and assign TFNs and routes before switching traffic.</p><a href="/?legacy=1#forward">Open existing PBX rules</a></article>'+html;
   section.innerHTML = html;
   if (k) {
     let search = $("[name=filter]");
@@ -552,11 +575,11 @@ function render() {
 }
 async function load() {
   s = await api("state");
-  if (!s.customer && s.user !== "admin") {
+  if (!s.customer && !s.forwarding_pending && s.user !== "admin") {
     location.replace("/");
     return;
   }
-  d = await post({ op: s.customer ? "view" : "list" });
+  d = await post({ op: s.customer || s.forwarding_pending ? "view" : "list" });
   render();
 }
 $("#out").onclick = async () => {
@@ -576,14 +599,18 @@ document.onclick = (e) => {
   const b = e.target.closest("[data-a]");
   if (!b) return;
   const { a, id } = b.dataset;
+
   if (a === "go") {
+    document.body.classList.remove("expanded");
     page = id;
     filter = "";
     campaign = "";
     render();
   }
+  if(a==="provision")provision(id);
   if (a === "edit") edit(id);
   if (a === "assign" || a === "credit") adminForm(id, a === "credit");
+  if(a==="menu")document.body.classList.toggle("expanded");
   if (a === "cancel") dialog.close();
   if (a === "password")
     form(

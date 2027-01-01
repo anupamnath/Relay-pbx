@@ -1,5 +1,7 @@
 # Forwarding & route management
 
+[Start here for TFNs, IP routes, customer access and testing](FORWARDING-SETUP.md)
+
 Relay separates carrier trunk management from dedicated forwarding gateways. All external connectivity is a private-network pilot; use authorized peers, private routing and a firewall. Route creation is administrator-only.
 
 ## Where to enter an IP-only destination

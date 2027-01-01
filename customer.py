@@ -404,10 +404,17 @@ async def webhook(db, r):
         db.put("_dv", "receipt", dict(id=event, invoice=key))
 
 
+def legacy(a):
+    return bool(a and not a.get("line") and "forward.create" in a["grants"] and
+                all(g.split(".")[0] in ("forward","external","history","export") for g in a["grants"]))
+
+
 def view(p, t, user):
     db = p.db
     profile = db.get(t, "customer", user)
-    permit(profile)
+    if not profile:
+        permit(legacy(member(db,t,user)))
+        profile=dict(id=user,numbers=[],balance=0,pending=True)
     data = {
         kind: [v for v in db.rows(t, kind) if v["user"] == user]
         for kind in (
@@ -447,7 +454,7 @@ def view(p, t, user):
     data.update(
         profile=profile,
         routes=eligible(db, t, user),
-        gateway=configured(),
+        gateway=configured() and not profile.get("pending"),
         live=[
             summary(c.info())
             for c in p.calls.values()

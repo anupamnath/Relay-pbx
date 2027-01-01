@@ -1404,3 +1404,30 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             ).status,
             403,
         )
+
+    async def test_forwarding_upgrade_and_assignment_changes(self):
+        self.enable_routes()
+        self.carrier()
+        self.route_to("gateway", self.c)
+        await self.login()
+        user = "older@example.org"
+        account = dict(id=user, name="Older", password=P,
+                       grants=["forward.create", "forward.write"])
+        result = await self.web.post("/api/member", json=account)
+        self.assertEqual(result.status, 200, await result.text())
+        await self.login(user)
+        self.assertTrue((await (await self.web.get("/api/state")).json())["forwarding_pending"])
+        view = await self.web.post("/api/customer", json=dict(op="view"))
+        self.assertTrue((await view.json())["profile"]["pending"])
+        denied = await self.web.post("/api/customer", json=dict(
+            op="edit", kind="binding", id="+12025550100"))
+        self.assertEqual(denied.status, 403)
+        await self.login()
+        result = await self.web.post("/api/customer", json=dict(
+            op="assign", user=user, numbers=["+12025550100"], routes=["gateway"]))
+        self.assertEqual(result.status, 200, await result.text())
+        account.update(edit=True, numbers=[], routes=[], password="")
+        result = await self.web.post("/api/member", json=account)
+        self.assertEqual(result.status, 200, await result.text())
+        self.assertEqual(self.db.get("main", "customer", user)["numbers"], [])
+        self.assertEqual(self.db.get("main", "member", user)["routes"], [])
