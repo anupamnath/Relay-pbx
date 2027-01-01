@@ -6,6 +6,7 @@
 
 **One open platform for business telephony, contact centers, call forwarding and voice intelligence.**
 
+[![Self-test](https://github.com/anupamnath/Relay-pbx/actions/workflows/ci.yml/badge.svg)](https://github.com/anupamnath/Relay-pbx/actions/workflows/ci.yml)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/badge/version-0.2-166c50)](docs/SCOPE.md)
 [![Deployment](https://img.shields.io/badge/deployment-Linux%20x86%E2%80%9364-334155)](docs/DEPLOYMENT.md)
