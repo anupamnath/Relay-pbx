@@ -1146,3 +1146,62 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await self.login("101")
             r = await self.web.post("/api/interpreter", json=data)
             self.assertEqual(r.status, 403)
+
+    async def test_route_round_robin_and_capacity(self):
+        self.enable_routes()
+        self.route_to("east", self.b)
+        self.route_to("west", self.c)
+        self.save("fgroup", "rotate", members="east,west", strategy="round-robin", limit=1)
+        self.save("forward", "105", target="group:rotate")
+        await self.a.dial("INVITE", "105")
+        await self.b.accept()
+        await self.a.answered()
+        # A second, separately authenticated caller is denied while the group is full.
+        other = UA("104", self.p)
+        self.save("extension", "104", password=P)
+        try:
+            await other.dial("INVITE", "105")
+            await other.recv("SIP/2.0 503")
+            self.assertEqual(self.db.logs("main", "cdr")[0]["reason"], "Capacity")
+            await self.a.hangup()
+            await self.b.recv("BYE ")
+            await self.a.dial("INVITE", "105")
+            await self.c.accept()
+            await self.a.answered()
+            await self.a.hangup()
+            self.assertEqual(self.db.logs("main", "cdr")[0]["forward_route"], "west")
+            self.assertFalse(self.p.route_calls)
+        finally:
+            other.close()
+
+    async def test_route_probe_and_rated_credit(self):
+        self.enable_routes()
+        self.carrier()
+        self.route_to("paid", self.c, price=.06, block=60, probe=True)
+        self.save("forward", "+12025550100", target="route:paid")
+        probe = asyncio.create_task(self.p.sip.probe((HOST, self.c.sip.getsockname()[1])))
+        req = await self.c.recv("OPTIONS ")
+        h = [(k, req[k]) for k in ("Via", "From", "Call-ID", "CSeq")]
+        h.append(("To", req["To"] + ";tag=" + token()))
+        self.c.sip.sendto(message("SIP/2.0 200 OK", h), self.c.peer)
+        self.assertEqual(await probe, "Up")
+        self.p.pstn = True
+        os.environ["RELAY_PAID_FORWARD"] = "1"
+        await self.b.dial("INVITE", "+12025550100", trusted=True)
+        await self.b.recv("SIP/2.0 480")
+        self.db.adjust("main", 120000, "Test credit")
+        await self.b.dial("INVITE", "+12025550100", trusted=True)
+        await self.c.accept()
+        await self.b.answered()
+        self.assertGreater(self.db.tenants()[0]["held"], 0)
+        await self.b.hangup()
+        self.assertEqual(self.db.logs("main", "cdr")[0]["amount"], 60000)
+        self.assertEqual(self.db.tenants()[0]["held"], 0)
+
+    async def test_interpreter_clear_disabled_credentials(self):
+        from providers import configure, profile_view
+        with self.db.conn:
+            configure(self.db, "main", dict(mode="realtime", api_key="mock-key"))
+            configure(self.db, "main", dict(mode="realtime", enabled=False, clear_keys=True))
+        self.assertFalse(profile_view(self.db, "main")["has_key"])
+        self.assertFalse(profile_view(self.db, "main")["enabled"])

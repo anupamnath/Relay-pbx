@@ -490,7 +490,7 @@ class Call:
                 try:
                     price = money(route["price"])
                     target_user = route["user"] or self.dest
-                    if self.db.get(self.t, "dnc", target_user):
+                    if self.db.get(self.t, "dnc", target_user) or self.db.get(self.t, "dnc", self.dest):
                         last = "Forbidden"
                         continue
                     if price:

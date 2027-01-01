@@ -55,7 +55,10 @@ def configure(db, t, x):
     require(mode in MODES, "Unknown interpreter protocol")
     is_enabled = x.get("enabled", True) is True
     if not is_enabled:
-        db.put(t, "interpreter", dict(old, id="active", mode=mode, enabled=False))
+        row = dict(old, id="active", mode=mode, enabled=False)
+        if x.get("clear_keys") is True or old.get("mode") != mode:
+            row.update(_key="", _stt_key="", _tts_key="")
+        db.put(t, "interpreter", row)
         return
     row = dict(id="active", enabled=True, mode=mode)
     def field(name, size=180, default=""):

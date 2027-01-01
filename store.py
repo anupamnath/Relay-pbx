@@ -284,8 +284,10 @@ class Store:
             require(permitted_ip(host), "Destination IP not in RELAY_FORWARD_NETWORKS")
             price = money(x.get("price", 0))
             require(0 <= price <= 4_000_000_000, "Check forwarding rate")
+            user = s("user", "", 64)
+            require(not user or re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", user, flags=re.ASCII), "Check SIP user override")
             a.update(host=host, port=num("port", 5060, 1024, 65535),
-                     user=dial("user", True), caller=dial("caller", True),
+                     user=user, caller=dial("caller", True),
                      timeout=num("timeout", 30, 5, 90),
                      limit=num("limit", 10, 1, 128), price=price / 1e6,
                      block=num("block", 60, 1, 60), probe=flag("probe"))
