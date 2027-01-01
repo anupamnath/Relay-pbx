@@ -8,7 +8,7 @@
 
 [![Self-test](https://github.com/anupamnath/Relay-pbx/actions/workflows/ci.yml/badge.svg)](https://github.com/anupamnath/Relay-pbx/actions/workflows/ci.yml)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-0.3-166c50)](docs/SCOPE.md)
+[![Release](https://img.shields.io/badge/version-0.4-166c50)](docs/SCOPE.md)
 [![Deployment](https://img.shields.io/badge/deployment-Linux%20x86%E2%80%9364-334155)](docs/DEPLOYMENT.md)
 [![Status](https://img.shields.io/badge/status-private%20pilot-amber)](docs/SCOPE.md)
 
@@ -27,7 +27,11 @@ Relay PBX is an independent, self-hosted phone system that brings together day-t
 Instead of maintaining a separate administrative panel for every task, create isolated workspaces, assign extensions to individual users, route incoming numbers, manage agents and review calls from one console. Relay has its own SIP and media engine; it does not require a running Asterisk, FreeSWITCH, MagnusBilling or VICIdial instance.
 
 > [!IMPORTANT]
-> **Version 0.3 is a private-network pilot, not a production-certified carrier platform.** SIP signaling uses UDP and desk-phone media uses unencrypted RTP. Start on loopback or a trusted, isolated network. Do not expose the SIP or HTTP listener to the public internet, use emergency numbers, or rely on this release for unattended production traffic or real-money settlement. See [security boundaries](docs/OPERATIONS.md) and [implementation scope](docs/SCOPE.md).
+> **Version 0.4 is a private-network pilot, not a production-certified carrier platform.** SIP signaling uses UDP and desk-phone media uses unencrypted RTP. Start on loopback or a trusted, isolated network. Do not expose the SIP or HTTP listener to the public internet, use emergency numbers, or rely on this release for unattended production traffic or real-money settlement. See [security boundaries](docs/OPERATIONS.md) and [implementation scope](docs/SCOPE.md).
+
+## Customer forwarding portal
+
+[Configure customer accounts, campaigns, targets and DV.net](docs/CUSTOMERS.md). Forwarding customers land on their own dashboard after signing in. Administrators use **Users & access → Customer accounts** to assign TFNs and gateways or post a manual credit.
 
 ## The platform at a glance
 

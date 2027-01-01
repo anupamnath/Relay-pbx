@@ -1,3 +1,4 @@
+import customer
 """Relay PBX. Run in a private network. Never expose the development listener to the Internet."""
 
 import asyncio, csv, io, os, re, secrets, sys, wave
@@ -50,6 +51,7 @@ class Server:
         self.app.add_routes(
             [
                 web.get("/api/state", self.state),
+                web.post("/dv-webhook", self.dv),
                 web.post("/api/{action}", self.post),
                 web.get("/api/phone", self.ws),
                 web.get("/api/audio/{file}", self.audio),
@@ -93,6 +95,8 @@ class Server:
                 if not a or a.get("_revision") != s["rev"]:
                     self.sessions.pop(sid, None)
                     raise web.HTTPUnauthorized()
+                if self.db.get(s["t"],"customer",s["user"]):
+                    permit(r.path in ("/api/state","/api/customer","/api/password","/api/logout"))
                 r[ACCOUNT] = a
                 r[SESSION] = s
                 r[ADMIN] = s["user"] == "admin"
@@ -126,11 +130,15 @@ class Server:
             )
         return res
 
+    async def dv(self,r):
+        await customer.webhook(self.db,r)
+        return json_response({"success":True})
+
     async def file(self, r):
         name = r.match_info.get("name", "index.html")
-        name = {"agent": "agent.html", "portal": "index.html"}.get(name, name)
+        name = {"agent": "agent.html", "portal": "index.html","forwarding":"customer.html"}.get(name, name)
         if name not in (
-            "agent.html",
+            "agent.html","customer.html","customer.js","customer.css",
             "agent.js",
             "portal.js",
             "portal.css",
@@ -234,6 +242,9 @@ class Server:
         admin, t, who = r[ADMIN], r[TENANT], r[SESSION]["user"]
         db, p = self.db, self.pbx
         a = r[ACCOUNT]
+
+        if db.get(t,"customer",who):
+            return json_response(dict(customer=True,t=t,user=who))
 
         def can(k):
             return allows(a, k)
@@ -429,6 +440,46 @@ class Server:
         actor = r[SESSION]["user"]
         a = r[ACCOUNT]
         permit(self.sessions.get(r.cookies.get("relay", "")) is r[SESSION])
+        if action == "customer":
+            op = x["op"]
+            if admin:
+                if op == "list":
+                    return json_response(dict(accounts=db.rows(t, "customer")))
+                with db.conn:
+                    if op == "assign":
+                        customer.assigned(db, t, x)
+                    elif op == "credit":
+                        amount = money(x["amount"])
+                        require(amount > 0, "Enter a positive amount")
+                        customer.balance(db, t, x["user"], amount, x["note"])
+                    else:
+                        raise ValueError("Unknown admin action")
+                    db.log(
+                        t,
+                        "audit",
+                        dict(
+                            event="Customer " + op,
+                            actor=actor,
+                            id=x["user"],
+                            amount=x.get("amount"),
+                        ),
+                    )
+                return json_response({"ok": True})
+            permit(db.get(t, "customer", actor))
+            if op == "view":
+                return json_response(customer.view(self.pbx, t, actor))
+            if op == "invoice":
+                self.auth.check_rate(("invoice", t, actor), 10)
+                return json_response(await customer.invoice(db, t, actor, x))
+            permit(op == "edit")
+            with db.conn:
+                result = customer.edit(db, t, actor, x)
+                db.log(
+                    t,
+                    "audit",
+                    dict(event="Customer " + x["kind"], actor=actor, id=result["id"]),
+                )
+            return json_response(result)
         if action == "bulk_forward":
             ids = x.get("ids")
             require(isinstance(ids, list) and 1 <= len(ids) <= 500
@@ -468,6 +519,7 @@ class Server:
                 for i in set(ids):
                     row = db.get(t, "member", i)
                     require(row, "Unknown user")
+                    require(not db.get(t,"customer",i),"Use Customer accounts for portal assignments")
                     # Replace explicit assignments; never grant wildcard implicitly.
                     updated = dict(row, routes=sorted(set(routes)), route_groups=sorted(set(groups)), _revision=uid())
                     if row["owner"] != "admin":
@@ -622,8 +674,23 @@ class Server:
         revoke = False
         with db.conn:
             if action == "member":
+                profile = db.get(t, "customer", x["id"].strip().lower())
+                if profile:
+                    permit(admin)
+                    previous = db.get(t, "member", profile["id"])
+                    for field in (
+                        "routes",
+                        "route_groups",
+                        "numbers",
+                        "grants",
+                        "line",
+                    ):
+                        x[field] = previous[field]
                 result = save_member(db, t, a, x)
                 i = result["id"]
+                if x.get("customer") and not profile:
+                    permit(admin)
+                    customer.assigned(db, t, dict(x, user=i))
             elif action == "save":
                 if k == "extension" and x.get("edit") and not x.get("enabled", True):
                     require(

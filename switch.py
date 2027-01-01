@@ -1,3 +1,4 @@
+import customer
 """One cooperative call controller per session, plus a single 50 Hz media clock."""
 
 import asyncio, logging, math, os, time
@@ -196,11 +197,17 @@ class Call:
         self.forward_route = self.forward_group = ""
         self.route_attempts = []
         self.route_owner = ""
+        self.customer = self.flow = self.vendor = ""
+        self.attempts = []
+        self.destination_profile = {}
+        self.payout = 0
+        self.held = 0
 
     def info(self):
         return dict(
             id=self.id,
-            src=self.a.who,
+            src=self.a.who,customer=self.customer,flow=self.flow,vendor=self.vendor,attempts=self.attempts,
+            payout=self.payout if self.first else 0,
             dest=self.dest,
             target=self.b.who if self.b else self.target,
             direction=self.direction,
@@ -297,6 +304,8 @@ class Call:
         if self.stopped.is_set():
             return
         tm = time.monotonic()
+        if self.connected and self.destination_profile and tm-self.connected>=self.destination_profile["maximum"]:
+            self.end("Duration limit")
         if tm - self.began >= 14400 or (self.paid and tm - self.paid >= self.duration):
             self.end("Time limit")
             return
@@ -382,9 +391,11 @@ class Call:
         self.answer()
         self.state = "Connected"
         self.connected = time.monotonic()
+        if self.customer:
+            with self.db.conn:self.db.put(self.t,"repeat",self.repeat)
         if self.rate:
             self.paid = self.connected
-        agent = self.db.get(self.t, "extension", self.b.who)
+        agent = None if self.forward_route else self.db.get(self.t, "extension", self.b.who)
         if (self.want_record or (agent and agent["record"])) and not self.rec:
             self.recording = self.id + "-call.wav"
             self.rec = writer(self.db.dir / self.recording)
@@ -436,6 +447,7 @@ class Call:
         if self.rate and not self.paid:
             with self.db.conn:
                 self.db.sql("DELETE FROM reserved WHERE id=? AND tenant=?", (self.id, self.t))
+            self.held=0
             self.rate = None
             self.duration = 3600
 
@@ -489,33 +501,79 @@ class Call:
                     continue
                 try:
                     price = money(route["price"])
-                    target_user = route["user"] or self.dest
-                    if self.db.get(self.t, "dnc", target_user) or self.db.get(self.t, "dnc", self.dest):
+                    target_user = self.destination_profile.get("destination") or route["user"] or self.dest
+                    if self.customer and (
+                        not customer.member(self.db, self.t, self.customer)
+                        or self.dest
+                        not in self.db.get(self.t, "customer", self.customer)["numbers"]
+                        or target
+                        not in [
+                            v["id"]
+                            for v in customer.eligible(self.db, self.t, self.customer)
+                        ]
+                    ):
+                        return "Forbidden"
+                    if self.customer and route["user"] and route["user"] != target_user:
+                        continue
+                    if self.db.get(self.t, "dnc", target_user) or self.db.get(
+                        self.t, "dnc", self.dest
+                    ):
                         last = "Forbidden"
                         continue
                     if price:
                         if not self.pbx.pstn or not self.allow_external:
                             last = "Forbidden"
                             continue
-                        account = next(w for w in self.db.tenants() if w["id"] == self.t)
-                        available = account["balance"] + account["credit"] - account["held"]
+                        account = next(
+                            w for w in self.db.tenants() if w["id"] == self.t
+                        )
+                        available = (
+                            account["balance"] + account["credit"] - account["held"]
+                        )
+                        if self.customer:
+                            available = self.db.get(self.t, "customer", self.customer)[
+                                "balance"
+                            ] - sum(
+                                c.held
+                                for c in self.pbx.calls.values()
+                                if c.t == self.t and c.customer == self.customer
+                            )
                         block = route["block"]
                         affordable = (available * 60 // price // block) * block
                         self.duration = min(self.pbx.paid_cap, affordable)
                         if self.duration < block:
                             last = "Insufficient credit"
                             continue
-                        self.db.reserve(self.t, self.id, cost(self.duration, price, block))
+                        if self.customer:
+                            self.held = cost(self.duration, price, block)
+                        else:
+                            self.db.reserve(
+                                self.t, self.id, cost(self.duration, price, block)
+                            )
                         self.rate = route
                     self.forward_route = rid
                     self.route_attempts.append(rid)
                     if self.direction == "inbound":
                         self.direction = "forwarded"
-                    leg = SipLeg(self.pbx.sip, target_user, addr,
-                                 f"sip:{target_user}@{addr[0]}:{addr[1]}", carrier=True)
+                    leg = SipLeg(
+                        self.pbx.sip,
+                        target_user,
+                        addr,
+                        f"sip:{target_user}@{addr[0]}:{addr[1]}",
+                        carrier=True,
+                    )
                     leg.route_id = rid
-                    last = await self.ring([leg], route["timeout"], route["caller"] or self.a.who)
-                    if self.stopped.is_set() or self.connected or self.paid or last in ("Ended", "Transfer"):
+                    last = await self.ring(
+                        [leg],
+                        self.destination_profile.get("ring", route["timeout"]),
+                        route["caller"] or self.a.who,
+                    )
+                    if (
+                        self.stopped.is_set()
+                        or self.connected
+                        or self.paid
+                        or last in ("Ended", "Transfer")
+                    ):
                         return last
                 finally:
                     self.release_reservation()
@@ -679,6 +737,10 @@ class Call:
                 if self.ingress:
                     return await self.ip_route(self.ingress["target"])
                 return "Not found"
+            if did:
+                for account in self.db.rows(self.t,"customer"):
+                    if n in account["numbers"]:
+                        return await customer.dispatch(self,account["id"])
             rule = get("forward")
             if rule and active(rule):
                 self.route_owner, self.route_source = rule.get("_owner", ""), rule["id"]
@@ -825,4 +887,10 @@ class Call:
                 "recording": self.recording,
                 "captions": [],
             }
-            self.db.settle(self.t, self.id, charge, r)
+            if self.customer:
+                with self.db.conn:
+                    if charge:
+                        customer.balance(self.db,self.t,self.customer,-charge,"Call "+self.id)
+                    self.db.log(self.t,"cdr",r)
+            else:
+                self.db.settle(self.t, self.id, charge, r)

@@ -1205,3 +1205,202 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             configure(self.db, "main", dict(mode="realtime", enabled=False, clear_keys=True))
         self.assertFalse(profile_view(self.db, "main")["has_key"])
         self.assertFalse(profile_view(self.db, "main")["enabled"])
+
+    async def customer_setup(self):
+        self.enable_routes()
+        self.carrier()
+        self.route_to("gateway", self.c, price=0.06)
+        await self.login()
+        user = "client@example.org"
+
+        async def send(**x):
+            r = await self.web.post("/api/customer", json=x)
+            self.assertEqual(r.status, 200, await r.text())
+            return await r.json()
+
+        r = await self.web.post(
+            "/api/member",
+            json=dict(
+                id=user,
+                name="Client",
+                password=P,
+                grants=["forward", "forward.create", "forward.write"],
+            ),
+        )
+        self.assertEqual(r.status, 200, await r.text())
+        await send(op="assign", user=user, numbers=["+12025550100"], routes=["gateway"])
+        await send(op="credit", user=user, amount="10", note="Test")
+        await self.login(user)
+        return user, send
+
+    async def test_customer_routing_and_charge(self):
+        user, send = await self.customer_setup()
+        self.p.pstn = True
+        os.environ["RELAY_PAID_FORWARD"] = "1"
+        target = await send(
+            op="edit",
+            kind="target",
+            name="Support",
+            destination="108",
+            route="route:gateway",
+        )
+        flow = await send(op="edit", kind="flow", name="English", strategy="least-busy")
+        await send(
+            op="edit", kind="link", target=target["id"], flow=flow["id"], daily=1
+        )
+        await send(op="edit", kind="binding", id="+12025550100", flow=flow["id"])
+        await self.b.dial("INVITE", "+12025550100", trusted=True)
+        await self.c.accept()
+        self.assertIn("sip:108@", self.c.local)
+        await self.b.answered()
+        self.c.send(44)
+        await self.b.hear(44)
+        await self.b.hangup()
+        v = await send(op="view")
+        self.assertEqual(v["profile"]["balance"], 9940000)
+        self.assertEqual(v["calls"][0]["attempts"], ["Support"])
+        self.assertEqual(self.db.tenants()[0]["balance"], 0)
+        await self.b.dial("INVITE", "+12025550100", trusted=True)
+        await self.b.recv("SIP/2.0 480")
+        await send(op="edit", kind="block", caller="102")
+        await self.b.dial("INVITE", "+12025550100", trusted=True)
+        await self.b.recv("SIP/2.0 480")
+        self.assertEqual((await send(op="view"))["calls"][0]["reason"], "Blocked")
+
+    async def test_customer_privileges_and_payment(self):
+        import json, hashlib
+
+        user, send = await self.customer_setup()
+        for url, x in [
+            ("customer", dict(op="credit", amount=500)),
+            ("customer", dict(op="edit", kind="binding", id="101")),
+            (
+                "customer",
+                dict(
+                    op="edit",
+                    kind="target",
+                    name="Wrong",
+                    route="route:hidden",
+                    destination="123",
+                ),
+            ),
+            ("save", dict(kind="forward", id="+12025550100", target="103")),
+        ]:
+            self.assertEqual((await self.web.post("/api/" + url, json=x)).status, 403)
+        self.assertTrue((await (await self.web.get("/api/state")).json())["customer"])
+        with self.db.conn:
+            self.db.put(
+                "main",
+                "invoice",
+                dict(
+                    id="order",
+                    wallet="wallet",
+                    user=user,
+                    status="Pending",
+                    amount=5000000,
+                ),
+            )
+        with patch.dict(
+            os.environ,
+            {
+                f"DV_{key}": "test"
+                for key in ["BASE", "KEY", "STORE", "SECRET", "PAY_HOST"]
+            },
+        ):
+            event = dict(
+                type="PaymentReceived",
+                status="completed",
+                transactions=dict(
+                    blockchain="tron", tx_hash="abc", bc_uniq_key="0", amount_usd="5"
+                ),
+                amount="5",
+                wallet=dict(id="wallet", store_external_id="order"),
+            )
+            raw = json.dumps(event).encode()
+
+            async def callback(sign):
+                return await self.web.post(
+                    "/dv-webhook",
+                    data=raw,
+                    headers={"Content-Type": "application/json", "X-Sign": sign},
+                )
+
+            self.assertEqual((await callback("bad")).status, 403)
+            for _ in range(2):
+                self.assertEqual(
+                    (await callback(hashlib.sha256(raw + b"test").hexdigest())).status,
+                    200,
+                )
+            self.assertEqual((await send(op="view"))["profile"]["balance"], 15000000)
+
+    async def test_customer_checkout_and_preset_isolation(self):
+        from unittest.mock import AsyncMock, MagicMock
+        import customer
+
+        user, send = await self.customer_setup()
+        response = MagicMock(status=200)
+        response.json = AsyncMock(
+            return_value=dict(
+                data=dict(
+                    store_id="shop",
+                    id="wallet",
+                    store_external_id="order",
+                    pay_url="https://pay.example.org/checkout",
+                )
+            )
+        )
+        with (
+            patch.dict(
+                os.environ,
+                dict(
+                    DV_BASE="https://gateway.example.org",
+                    DV_KEY="test",
+                    DV_STORE="shop",
+                    DV_PAY_HOST="pay.example.org",
+                    DV_SECRET="test",
+                ),
+            ),
+            patch("customer.uuid.uuid4", return_value="order"),
+            patch("customer.aiohttp.ClientSession") as client,
+        ):
+            get = MagicMock()
+            client.return_value.__aenter__.return_value.get = get
+            get.return_value.__aenter__.return_value = response
+            order = await customer.invoice(self.db, "main", user, dict(amount="10.50"))
+            self.assertEqual(order["status"], "Pending")
+            self.assertEqual(get.call_args.kwargs["params"]["amount"], "10.50")
+        target = await send(
+            op="edit",
+            kind="target",
+            name="private",
+            destination="123",
+            route="route:gateway",
+        )
+        await self.login()
+        second = "second@example.org"
+        account = dict(
+            id=second,
+            name="Other",
+            password=P,
+            customer=True,
+            grants=["forward", "forward.create", "forward.write"],
+        )
+        r = await self.web.post(
+            "/api/member", json=dict(account, numbers=["+12025550100"])
+        )
+        self.assertEqual(r.status, 400)
+        self.assertFalse(self.db.get("main", "member", second))
+        r = await self.web.post("/api/member", json=account)
+        self.assertEqual(r.status, 200, await r.text())
+        await self.login(second)
+        view = await send(op="view")
+        self.assertFalse(view["target"] or view["invoice"] or view["ledger"])
+        self.assertEqual(
+            (
+                await self.web.post(
+                    "/api/customer",
+                    json=dict(op="edit", kind="target", id=target["id"]),
+                )
+            ).status,
+            403,
+        )

@@ -133,7 +133,7 @@ function usersPanel() {
   return (
     head(
       "Users & access",
-      write ? btn("newuser", "Add user", "UserPlus", "primary") : "",
+      (admin() && !demo ? `<a href="/forwarding?t=${encodeURIComponent(S.t)}">Customer accounts</a> ` : "") + (write ? btn("newuser", "Add user", "UserPlus", "primary") : ""),
       "Manage sign-in, permissions and assigned phone numbers for each person.",
     ) +
     `<div class="accessStats card">${[
@@ -347,6 +347,7 @@ async function saveUser(f) {
   }
   if (row.line && !row.numbers.includes("*") && !row.numbers.includes(row.line))
     row.numbers.push(row.line);
+  row.customer = admin() && d.get("preset")==="Forwarding";
   await mutate("member", row, "User access saved");
 }
 async function portalAction(a, k) {
