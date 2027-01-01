@@ -101,3 +101,51 @@ Call your authorized test number from a separate line. Check **Active calls**, a
 | One-way audio | Check the advertised media address, RTP firewall rules and SBC configuration on both sides. |
 
 **Rollback** checks matter. Before removing an assignment, review the old PBX destination and forwarding rules. Unchecking the TFN and saving removes its campaign binding and restores prior PBX handling for future calls. Test again. For a failed software upgrade, stop Relay and restore the matching prior build, environment and backed-up data together. Reconcile any activity since backup before resuming traffic.
+
+## Windows local check and first-call walkthrough
+
+Use these checks for a source installation listening on port 55535. Replace the workspace ID if yours differs. Keep the development listener on loopback. Use the private deployment procedure above for actual carrier traffic.
+
+1. On the Windows host open [Relay sign-in](http://127.0.0.1:55535/). Use the admin login in workspace `main`. After signing in open [Forwarding setup](http://127.0.0.1:55535/forwarding?t=main). Look for **Provision numbers and gateways**. The older **Call forwarding** screen edits direct PBX rules.
+2. Check **Add IP route → Host allowlist** before entering any customer data. An empty list prevents route creation. If **IP calling is off** appears, fix the service environment before trying a call. In a PowerShell launch session the syntax is shown below. Substitute the actual authorized addresses. These sample addresses cannot deliver calls.
+
+```powershell
+$env:RELAY_IP_FORWARD = '1'
+$env:RELAY_FORWARD_NETWORKS = '192.0.2.10/32,198.51.100.20/32'
+```
+
+These settings apply to processes started from this shell. An already running listener keeps its previous settings. During a maintenance window restart with the existing launcher and data directory, then reopen the form to verify the effective list. If a launcher or service sets its own environment, change that configuration instead. Do not start a second instance against the same data.
+
+3. Follow sections 2–4 with an unused number. First create the carrier and route. Create the DID with an existing internal PBX destination. Assign the route to the customer, then prepare the target, campaign and campaign target in a separate customer session. Finally assign the test DID, keeping the route selected. Sign in again and bind the DID to the campaign as **Active**. Refresh both sessions and confirm the saved values before calling.
+4. If you need a local desk phone, use the DID's internal PBX destination and leave the DID outside customer assignment. For an external gateway use a customer target. A route group picks a gateway and a campaign picks a target. Entering an extension as the target sends those digits to the selected gateway.
+5. For a controlled test, note the time, last four digits of the test number, expected gateway and target. Compare the customer CDR and admin forwarding CDR after hangup. If either the destination or charge is wrong, stop the rollout and use the rollback procedure above. Confirm the previous path with another test call.
+
+### When Save fails or the customer sees only Phone system
+
+| Observation | Action and confirmation |
+|---|---|
+| Add an inbound carrier first | Save an enabled inbound trunk in this workspace. Reopen Add TFN / DID and confirm the carrier appears in the dropdown. |
+| Destination IP not in RELAY_FORWARD_NETWORKS | Check the receiving gateway IPv4 address against the displayed allowlist. Check every comma-separated entry for invalid CIDR syntax. Reopen the form after restart. |
+| Route fields rejected | Use a SIP port from 1024 to 65535 and concurrent calls from 1 to 128. Zero in the price field means unmetered. Zero concurrent calls is invalid. |
+| DID already assigned | Another workspace already has this DID. Check ownership with its administrator before any transfer. |
+| Only Phone system | Sign out and start from the root without a legacy query parameter. Check the account row under Forwarding setup. A legacy account needs no agent line, the forward.create grant and only forward, external, history or export grant families to qualify for the pending dashboard. Use a dedicated forwarding customer for mixed roles. |
+| Customer sees the dashboard but no usable targets | Verify an enabled route or group is assigned. An eligible pending account still uses existing PBX rules until the administrator completes Set up. Check the number separately under Phone numbers. |
+
+To distinguish a browser issue from a server rejection, open the browser's Network tab, filter for `/api/` and submit once. Carrier, route and DID forms use `POST /api/save`. Customer creation uses `/api/member`. Assignments and campaign changes use `/api/customer`. If no request appears, check required fields and the on-screen message. On a 401 sign in again. On other failures record only the endpoint, status and redacted error message. Avoid sharing request bodies, cookies or full network exports. After a successful response reload and check the saved row.
+
+### Verify the local port and Blood Browser
+
+Run in PowerShell on the Windows host. These checks leave routing and account data unchanged.
+
+```powershell
+curl.exe --silent --show-error --output NUL --write-out '%{http_code}' http://127.0.0.1:55535/
+Get-Command blood,blood-browser -ErrorAction SilentlyContinue | Format-Table Name,Source
+```
+
+HTTP 200 confirms the web page responds. The Blood compiler and Blood Browser are separate executables. In Git Bash at the repository root, with Blood Browser 0.1.14 available and the same loopback network as Relay, run the signed-out smoke test:
+
+```bash
+command -v blood-browser && RELAY_HTTP_PORT=55535 bash tests/blood-browser.sh
+```
+
+The script defaults to 8080 without the port override. Success prints **Blood Browser rendered the Relay sign-in form.** This checks five sign-in labels. It does not exercise login, saves, SIP or media. For the native suite use a disposable source checkout with Blood 0.0.28 and run `cd native && blood check && blood test` in a separate shell. The full native build also writes a Linux shared library and header. Keep those build outputs separate from a running Windows installation. For the isolated Python tests use `python main.py --self-test` in the prepared Linux test environment described in [verification](VERIFICATION.md).
