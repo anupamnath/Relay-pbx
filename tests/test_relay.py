@@ -147,6 +147,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 "RELAY_CARRIER_MEDIA": "",
                 "RELAY_ORIGIN": "",
                 "RELAY_TRANSLATE_KEY": "",
+                "RELAY_IP_FORWARD": "0",
+                "RELAY_FORWARD_NETWORKS": "",
+                "RELAY_AI_ALLOW_LOCAL": "0",
+                "RELAY_AI_HOSTS": "",
             },
         )
         self.env.start()
@@ -989,3 +993,156 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 (await self.web.post("/api/login", json=login)).status, 400
             )
         self.assertEqual((await self.web.get("/api/state")).status, 401)
+
+    def enable_routes(self):
+        os.environ.update(RELAY_IP_FORWARD="1", RELAY_FORWARD_NETWORKS="127.0.0.1/32")
+
+    def route_to(self, name, ua, **kw):
+        self.save("froute", name, host=HOST, port=ua.sip.getsockname()[1], **kw)
+
+    async def test_ip_forward_priority_failover(self):
+        self.enable_routes()
+        self.carrier()
+        self.route_to("first", self.a)
+        self.route_to("second", self.c)
+        self.save("fgroup", "fallback", members="first,second", strategy="priority")
+        self.save("forward", "+12025550100", target="group:fallback")
+        await self.b.dial("INVITE", "+12025550100", trusted=True)
+        invite = await self.a.recv("INVITE ")
+        h = [(k, invite[k]) for k in ("Via", "From", "Call-ID", "CSeq")]
+        h.append(("To", invite["To"] + ";tag=" + token()))
+        self.a.sip.sendto(message("SIP/2.0 486 Busy Here", h), self.a.peer)
+        await self.a.recv("ACK ")
+        await self.c.accept()
+        await self.b.answered()
+        self.b.send(37)
+        self.c.send(48)
+        await self.c.hear(37)
+        await self.b.hear(48)
+        await self.b.hangup()
+        row = self.db.logs("main", "cdr")[0]
+        self.assertEqual(row["forward_route"], "second")
+        self.assertEqual(row["forward_group"], "fallback")
+        self.assertEqual(row["route_attempts"], ["first", "second"])
+
+    async def test_ip_to_ip_source_and_prefix(self):
+        self.enable_routes()
+        self.route_to("dest", self.c)
+        self.save("ingress", "peer", host=HOST, port=self.b.sip.getsockname()[1],
+                  prefix="+1202", target="route:dest")
+        with self.assertRaises(ValueError):
+            self.save("ingress", "overlap", host=HOST, port=self.b.sip.getsockname()[1],
+                      prefix="+1202555", target="route:dest")
+        with self.assertRaises(ValueError):
+            self.save("froute", "outside", host="192.0.2.1")
+        await self.a.dial("INVITE", "+12025550188", trusted=True)
+        await self.a.recv("SIP/2.0 401")
+        await self.b.dial("INVITE", "+13015550188", trusted=True)
+        await self.b.recv("SIP/2.0 401")
+        await self.b.dial("INVITE", "+12025550188", trusted=True)
+        await self.c.accept()
+        await self.b.answered()
+        self.c.send(48)
+        await self.b.hear(48)
+        await self.b.hangup()
+        self.assertEqual(self.db.logs("main", "cdr")[0]["ingress"], "peer")
+        os.environ["RELAY_IP_FORWARD"] = "0"
+        await self.b.dial("INVITE", "+12025550188", trusted=True)
+        await self.b.recv("SIP/2.0 401")
+
+    async def test_route_group_permission_and_bulk(self):
+        self.enable_routes()
+        self.carrier()
+        self.route_to("allowed", self.c)
+        self.route_to("denied", self.a)
+        self.save("fgroup", "team", members="allowed")
+        await self.login()
+        acct = dict(id="team@example.org", name="Team", password=P,
+                    grants=["forward.create", "forward.write", "history"], numbers=["+12025550100", "101"],
+                    route_groups=["team"])
+        self.assertEqual((await self.web.post("/api/member", json=acct)).status, 200)
+        await self.login(acct["id"])
+        state = await (await self.web.get("/api/state")).json()
+        self.assertFalse(state["froute"])
+        self.assertNotIn("denied", str(state["options"]))
+        for target in ("route:denied", "route:allowed"):
+            r = await self.web.post("/api/save", json=dict(kind="forward", id="101", target=target))
+            self.assertEqual(r.status, 403)
+        r = await self.web.post("/api/bulk_forward", json=dict(ids=["101", "+12025550100"], target="group:team"))
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual(self.db.get("main", "forward", "101")["_owner"], acct["id"])
+        r = await self.web.post("/api/bulk_forward", json=dict(ids=["101", "102"], target="group:team"))
+        self.assertEqual(r.status, 403)
+        await self.login()
+        r = await self.web.post("/api/assign_routes", json=dict(users=[acct["id"]], route_groups=[], routes=[]))
+        self.assertEqual(r.status, 200, await r.text())
+        await self.b.dial("INVITE", "+12025550100", trusted=True)
+        await self.b.recv("SIP/2.0 403")
+
+    async def test_longest_idle_queue(self):
+        await self.b.dial()
+        await asyncio.sleep(.03)
+        await self.c.dial()
+        self.save("queue", "610", members="103,102", mode="longest-idle")
+        await self.a.dial("INVITE", "610")
+        await self.a.answered()
+        await self.b.accept()
+        await self.a.hangup()
+
+    async def test_interpreter_config_and_pipeline(self):
+        import aiohttp
+        from media import Interpreter
+        from types import SimpleNamespace
+        from providers import active_profile
+        os.environ["RELAY_AI_ALLOW_LOCAL"] = "1"
+        received = []
+        async def stt(r):
+            reader = await r.multipart()
+            part = await reader.next()
+            self.assertEqual(part.name, "file")
+            self.assertEqual(bytes(await part.read())[:4], b"RIFF")
+            received.append("stt")
+            return web.json_response({"text": "hello"})
+        async def chat(r):
+            body = await r.json()
+            self.assertEqual(body["model"], "translate-test")
+            self.assertEqual(body["messages"][-1]["content"], "hello")
+            self.assertTrue(r.headers["x-opencode-session"].startswith("ses_"))
+            received.append("chat")
+            return web.json_response({"choices":[{"message":{"content":"hola"}}]})
+        async def tts(r):
+            self.assertEqual((await r.json())["input"], "hola")
+            received.append("tts")
+            return web.Response(body=Interpreter.wav_bytes(BEEP), content_type="audio/wav")
+        mock = web.Application()
+        mock.router.add_post("/stt", stt)
+        mock.router.add_post("/chat", chat)
+        mock.router.add_post("/tts", tts)
+        async with TestServer(mock) as test:
+            url = str(test.make_url("/")).rstrip("/")
+            await self.login()
+            data = dict(mode="opencode", enabled=True, url=url+"/chat", model="translate-test",
+                        api_key="test-secret", stt_url=url+"/stt", stt_model="speech-test",
+                        tts_url=url+"/tts", tts_model="voice-test", voice="alloy")
+            r = await self.web.post("/api/interpreter", json=data)
+            self.assertEqual(r.status, 200, await r.text())
+            state = await (await self.web.get("/api/state")).json()
+            self.assertNotIn("test-secret", str(state))
+            self.assertTrue(state["interpreter"]["has_key"])
+            call = SimpleNamespace(id="test", hold=False, a=SimpleNamespace(hold=False), b=SimpleNamespace(hold=False))
+            ai = Interpreter(call, ["en", "es"], active_profile(self.db,"main"))
+            call.ai = ai
+            try:
+                async with aiohttp.ClientSession() as client:
+                    await ai.translate_turn(client, 0, BEEP)
+                self.assertEqual(received, ["stt", "chat", "tts"])
+                self.assertEqual(ai.text[0], "hola")
+                self.assertTrue(ai.out[0].buf)
+            finally:
+                ai.close()
+                await asyncio.gather(*ai.tasks, return_exceptions=True)
+            r = await self.web.post("/api/interpreter", json=dict(data, url="http://example.com/chat"))
+            self.assertEqual(r.status, 400)
+            await self.login("101")
+            r = await self.web.post("/api/interpreter", json=data)
+            self.assertEqual(r.status, 403)

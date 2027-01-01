@@ -303,11 +303,12 @@ function render() {
     else n.removeAttribute("aria-current");
   });
   if ($(".count")) $(".count").textContent = S.calls.length;
+  if (tab && !canTab(tab)) tab="";
   let html =
     page === "users"
       ? usersPanel()
       : page === "forward"
-        ? forwardingPanel()
+        ? (tab === "fcd" ? forwardingHistory() : ["froute","fgroup","ingress"].includes(tab) ? listPage() : forwardingPanel())
         : page === "portal"
           ? personalPanel()
           : page === "home"
@@ -656,8 +657,32 @@ const configs = {
       "id|DID (+E.164)",
       "name|Label",
       "trunk|Inbound trunk|@trunk",
-      "target|Destination number",
+      "target|Destination number or approved route/group|destination",
     ],
+  ],
+  froute: [
+    "Forwarding route",
+    "Direct IP-authenticated SIP egress. Allowlist the destination in RELAY_FORWARD_NETWORKS; enable RELAY_IP_FORWARD.",
+    ["Route", "Gateway", "SIP user", "Caller ID", "Active / limit", "Health", "USD / min"],
+    (x) => [pair(x), esc(x.host) + ":" + x.port, esc(x.user || "Original DID"), esc(x.caller || "Preserve"), x.active + " / " + x.limit, tag(x.health || "Unknown", x.health === "Up" ? "green" : x.health === "Down" ? "orange" : "muted"), cash(x.price * 1e6)],
+    ["id|Route ID", "name|Name", "host|Destination IPv4", "port|SIP port|number|5060",
+     "user|SIP user override (blank preserves original DID)|optional", "caller|Verified caller ID override (blank preserves caller)|optional",
+     "limit|Maximum concurrent calls|number|10", "timeout|Ring timeout in seconds|number|30",
+     "price|USD per minute (0 for unmetered private routing)|number|0", "block|Billing increment (seconds)|number|60", "probe|Monitor SIP OPTIONS (skip Down routes)|check"]
+  ],
+  fgroup: [
+    "Forwarding route group",
+    "Ordered failover or round-robin start. Only one remote destination is attempted at a time.",
+    ["Group", "Routes in priority order", "Strategy", "Active / limit"],
+    (x) => [pair(x), esc(x.members), esc(x.strategy), x.active + " / " + x.limit],
+    ["id|Group ID", "name|Name", "members|Route IDs, comma separated in priority order", "strategy|Strategy|priority,round-robin", "limit|Maximum concurrent calls|number|20"]
+  ],
+  ingress: [
+    "IP-to-IP ingress",
+    "Trust only the exact sender IP and source port plus a number prefix. Explicit DID mappings always take precedence. Admin only.",
+    ["Rule", "Source IP and port", "Prefix", "Forward to", "Limit"],
+    (x) => [pair(x), esc(x.host) + ":" + x.port, esc(x.prefix), destinationLabel(x.target), x.limit],
+    ["id|Ingress ID", "name|Name", "host|Authorized source IPv4", "port|Authorized source port|number|5060", "prefix|Required number prefix (e.g. +1202)", "target|Forwarding route or group|destination", "limit|Maximum concurrent calls|number|20"]
   ],
   forward: [
     "Forwarding rule",
@@ -724,7 +749,7 @@ const configs = {
     [
       "id|Queue number",
       "name|Name",
-      "mode|Distribution|round-robin,ordered,simultaneous",
+      "mode|Distribution|round-robin,ordered,simultaneous,longest-idle",
       "members|Extensions separated by commas",
       "timeout|Queue timeout (seconds)|number|45",
       "fallback|Fallback destination|optional",
@@ -803,6 +828,7 @@ const configs = {
 const yn = (v) => tag(v ? "Yes" : "No", v ? "green" : "muted");
 const pair = (x) => `<b>${esc(x.name)}</b><small>${esc(x.id)}</small>`;
 const subnav = {
+  forward: [["forward", "Number forwarding"], ["froute", "Routes"], ["fgroup", "Route groups"], ["ingress", "IP-to-IP"], ["fcd", "Forwarding CDR"]],
   ivr: [
     ["ivr", "IVR menus"],
     ["room", "Conferences"],
@@ -868,6 +894,8 @@ function listPage() {
     ? (k === "lead" ? btn("import", "Import CSV", "Upload") : "") +
       btn("add:" + k, "Add " + label.toLowerCase(), "Plus", "primary")
     : "";
+  if (page === "did" && admin()) tools += btn("bulkDids","Bulk import","Upload");
+  if (page === "forward" && tab === "fgroup" && admin()) tools += btn("assignRoutes","Assign to users","Users");
   if (page === "campaign" && can("dialer"))
     tools = btn("phone", "Open agent desk", "Headset") + tools;
   let items = S[k].filter(
@@ -919,16 +947,16 @@ function interpreter() {
         S.ai ? "Provider configured" : "Provider offline",
         S.ai ? "green" : "orange",
         true,
-      ),
+      ) + (admin() && !demo ? btn("interpreterSettings", "AI provider", "Languages") : ""),
     ) +
     `<div class="card explain"><span class="tile">${icon("Languages", 24)}</span><div><h2>Two-way speech translation</h2>
- <p>Choose a connected call, confirm both participants agree and select their languages. Each person hears the other person’s translated voice. Captions are temporary.</p><p>${demo ? "The preview simulates controls with sample calls. No audio leaves this page." : S.ai ? "Check that your provider supports both languages. Two streams are billed separately." : "Set RELAY_TRANSLATE_KEY on the PBX host and restart. No audio is sent until someone starts interpreting."}</p></div></div>
+ <p>Choose a connected call, confirm both participants agree and select their languages. Each person hears the other person’s translated voice. Captions are temporary.</p><p>${demo ? "The preview simulates controls with sample calls. No audio leaves this page." : S.ai ? "Check that your provider supports both languages. Two streams are billed separately." : "Ask the administrator to configure the interpreter provider in System. No audio is sent until someone starts interpreting."}</p></div></div>
  <section class="card"><div class="cardhead"><h2>Connected calls</h2></div>${callTable(S.calls.filter((x) => x.state === "Connected"))}</section>`
   );
 }
 function settings() {
   return (
-    head("System", btn("workspaces", "Workspaces", "Layers3")) +
+    head("System", btn("workspaces", "Workspaces", "Layers3") + (admin() ? btn("interpreterSettings","AI provider","Languages") : "")) +
     `<div class="balances card"><div><small>SIP / UDP</small><b>${esc(S.sip)}</b></div><div><small>Digest realm</small><b>${esc(S.realm)}</b></div><div><small>Paid calls</small>${yn(S.pstn)}</div><div><small>Interpreter configured</small>${yn(S.ai)}</div></div><div class="card"><div class="cardhead"><h2>Activity log</h2></div>${table(
       ["When", "Operator", "Action", "Record"],
       [
@@ -960,6 +988,7 @@ function field(desc, x = {}) {
   if (type === "check")
     return `<label class="check"><input type="checkbox" name="${name}" ${val ? "checked" : ""}>${esc(label)}</label>`;
   let input;
+  if (type === "destination") return destinationField(name,label,val);
   if (type.startsWith("@") || type === "languages" || type.includes(",")) {
     let opts =
       type === "languages"
@@ -1011,6 +1040,7 @@ function edit(kind, id) {
     fields.map((d) => field(d, x)).join("") +
     field("enabled|Enabled|check|1", x);
   if (kind === "campaign") body += workingHours(x, true);
+  if (kind === "fgroup") body += "<p>Available route IDs: " + (S.froute || []).map(r=>esc(r.id)).join(", ") + "</p>";
   if (kind === "extension")
     body += `<p>Use a unique password of 12 or more printable ASCII characters. Use a separate email account in Users & access for the agent desk.</p>`;
   modal(
@@ -1041,7 +1071,7 @@ function showControl(id) {
     `<div class="row between party">${person(c.src, c.direction)}${icon("ArrowRightLeft")}${person(c.target)}</div>
  <div class="row between">${tag(c.state, callColor(c.state), true)}<span class="timer" data-start="${c.start}">${dur(S.now - c.start)}</span></div>
  <p id="notice">${esc(c.notice)}</p><div class="row">${can && connected ? btn("control:hold", c.state === "On hold" ? "Resume" : "Hold", c.state === "On hold" ? "Play" : "Pause") + btn("transfer", "Transfer", "PhoneForwarded") : ""}${can ? btn("control:end", "End call", "PhoneOff", "danger") : ""}</div>
- ${connected && can && windowAllowed("interpret") ? `<hr><h3>${icon("Languages")} Live interpreter</h3>${c.interpreting.length ? `<div id="captions"></div>${btn("control:translate", "Stop interpreting", "CircleStop")}` : S.ai ? `<div class="duo"><label>Caller${select("from", langs, a)}</label><label>Recipient${select("to", langs, b)}</label></div><label class="check"><input type="checkbox" name="consent">Both participants consent to audio processing by the configured provider.</label>${btn("control:translate", "Start interpreting", "Languages", "primary")}` : "<p>Configure RELAY_TRANSLATE_KEY on the server to enable interpretation.</p>"}` : ""}`,
+ ${connected && can && windowAllowed("interpret") ? `<hr><h3>${icon("Languages")} Live interpreter</h3>${c.interpreting.length ? `<div id="captions"></div>${btn("control:translate", "Stop interpreting", "CircleStop")}` : S.ai ? `<div class="duo"><label>Caller${select("from", langs, a)}</label><label>Recipient${select("to", langs, b)}</label></div><label class="check"><input type="checkbox" name="consent">Both participants consent to audio processing by the configured provider.</label>${btn("control:translate", "Start interpreting", "Languages", "primary")}` : "<p>Configure an interpreter provider under System to enable interpretation.</p>"}` : ""}`,
     "call:" + id,
   );
   updateControl();
@@ -1651,6 +1681,15 @@ document.addEventListener("submit", async (e) => {
     if (kind === "outcome") {
       submitDisposition(f);
       return;
+    }
+    if (kind === "bulk_forward") {
+      d.ids = new FormData(f).getAll("ids");
+      d.when = "always";
+    }
+    if (kind === "bulk_did") d.ids = d.ids.trim().split(/[\s,]+/).filter(Boolean);
+    if (kind === "assign_routes") {
+      const values = new FormData(f);
+      d = {users:values.getAll("users"), routes:values.getAll("routes"), route_groups:values.getAll("route_groups")};
     }
     if (kind === "save") {
       if (k === "campaign" || k === "forward") serializeSchedule(f, d, k);

@@ -2,7 +2,7 @@
 const isDesk = document.body.classList.contains("deskPage");
 const can = (k) => S?.user === "admin" || S?.me?.grants.includes(k);
 const windowAllowed = can;
-const canTab = (k) => can(k === "ledger" ? "billing" : k);
+const canTab = (k) => k === "fcd" ? can("forward") && can("history") : ["froute","fgroup","ingress"].includes(k) ? admin() : can(k === "ledger" ? "billing" : k);
 const firstTab = () => subnav[page]?.find(([k]) => canTab(k))?.[0];
 const visiblePage = (k) =>
   Object.prototype.hasOwnProperty.call(
@@ -192,6 +192,8 @@ function editUser(email = "") {
     numbers: [],
     queues: [],
     campaigns: [],
+    routes: [],
+    route_groups: [],
     grants: presets.Agent.split(" ").filter(can),
   };
   const box = (k, n) =>
@@ -202,6 +204,8 @@ function editUser(email = "") {
     ["numbers", "Numbers"],
     ["campaigns", "Campaigns"],
     ["queues", "Inbound groups"],
+    ["routes", "Forwarding route access"],
+    ["route_groups", "Forwarding route groups"],
   ];
   const lines =
     S.options?.numbers?.filter(
@@ -242,10 +246,10 @@ function editUser(email = "") {
   ${scopes
     .map(
       ([k, n]) =>
-        `<div class="scopeBlock"><div class="row between"><h3>${n}</h3>${S.me[k].includes("*") ? checkbox(k, "*", "All", x[k].includes("*")) : ""}</div><div class="scopeGrid">${
-          (S.options?.[k] || x[k])
+        `<div class="scopeBlock"><div class="row between"><h3>${n}</h3>${(S.me[k] || []).includes("*") ? checkbox(k, "*", "All", (x[k] || []).includes("*")) : ""}</div><div class="scopeGrid">${
+          (S.options?.[k] || x[k] || [])
             .filter((v) => v !== "*")
-            .map((v) => checkbox(k, v, v, x[k].includes(v)))
+            .map((v) => checkbox(k, v, v, (x[k] || []).includes(v)))
             .join("") || "<p>No entries</p>"
         }</div></div>`,
     )
@@ -317,7 +321,7 @@ document.addEventListener("change", (e) => {
     );
     grants.forEach((b) => (b.checked = effective.includes(b.value)));
   }
-  if (["numbers", "campaigns", "queues"].includes(c.name) && c.checked) {
+  if (["numbers", "campaigns", "queues", "routes", "route_groups"].includes(c.name) && c.checked) {
     for (const i of f.querySelectorAll(`[name="${c.name}"]`))
       if (i.value !== c.value && (i.value === "*" || c.value === "*"))
         i.checked = false;
@@ -335,7 +339,7 @@ async function saveUser(f) {
     password: d.get("password") || "",
     edit: !!currentModal.split(":")[1],
   };
-  for (const key of ["numbers", "campaigns", "queues"])
+  for (const key of ["numbers", "campaigns", "queues", "routes", "route_groups"])
     row[key] = d.getAll(key);
   if (row.grants.includes("phone") && !row.line) {
     showAccessTab(0);
@@ -374,6 +378,9 @@ async function portalAction(a, k) {
         "Update password",
       );
       break;
+    case "interpreterSettings":
+      interpreterSettings();
+      break;
     case "emailinfo":
       emailSettings();
       break;
@@ -402,6 +409,15 @@ async function portalAction(a, k) {
     }
     case "newroute":
       editForward("", k);
+      break;
+    case "bulkForward":
+      modal("Bulk forwarding", "<p>Set an unconditional destination for selected numbers. Existing ring lists, fallbacks and closed-hours destinations are cleared.</p><div class='scopeGrid'>" + (S.options?.numbers || []).map(n=>checkbox("ids", n, n, false)).join("") + "</div>" + destinationField("target","Destination","") + checkbox("enabled","1","Enable forwarding",true), "bulk_forward", "bulk_forward", "Apply to selected numbers");
+      break;
+    case "bulkDids":
+      modal("Bulk import numbers", "<p>Enter 1–500 carrier-provisioned DID/TFN numbers, one per line or comma separated. The import is atomic and refuses duplicates.</p><label>DID / TFN numbers<textarea name='ids' rows='6' required></textarea></label>" + field("trunk|Inbound trunk|@trunk") + destinationField("target","Default destination",""), "bulk_did","bulk_did","Import numbers");
+      break;
+    case "assignRoutes":
+      modal("Assign forwarding routes to users", "<p>Replace explicit route and group assignments for selected accounts. This does not grant forwarding write permission. Selected users will be signed out.</p><h3>Users</h3><div class='scopeGrid'>" + (S.members || []).map(u=>checkbox("users",u.id,u.name+" · "+u.id,false)).join("") + "</div><h3>Routes</h3><div class='scopeGrid'>" + (S.froute || []).map(r=>checkbox("routes",r.id,r.name,false)).join("") + "</div><h3>Route groups</h3><div class='scopeGrid'>" + (S.fgroup || []).map(r=>checkbox("route_groups",r.id,r.name,false)).join("") + "</div>", "assign_routes","assign_routes","Apply assignments");
       break;
     case "moretarget":
       $("#ringList").insertAdjacentHTML("beforeend", destinationInput(""));
@@ -436,10 +452,23 @@ function workingHours(x, campaign = false) {
     ...x,
   };
   return `<div class="hours ${campaign ? "" : "schedule"}"><h3>${campaign ? "Calling hours" : "Active hours"}</h3><div class="weekdays">${weekdays.map((n, i) => checkbox("weekday", String(i + 1), n, a.days.includes(i + 1))).join("")}</div><div class="twoCol"><label>From<input type="time" name="fromHour" value="${hm(a, "start")}" required></label><label>Until<input type="time" name="toHour" value="${a.end == 24 ? "00:00" : hm(a, "end")}" required></label></div>${field("zone|Time zone", a)}
- <p>Use a time zone such as Asia/Kolkata. Equal times run for 24 hours. Overnight hours begin on the checked day.</p>${campaign ? "" : field("closed|Outside hours destination (optional)|optional", a)}</div>`;
+ <p>Use a time zone such as Asia/Kolkata. Equal times run for 24 hours. Overnight hours begin on the checked day.</p>${campaign ? "" : destinationField("closed","Outside hours destination (optional)",a.closed,true)}</div>`;
 }
 function destinationInput(v) {
   return `<div class="row"><input aria-label="Additional extension" name="alt" placeholder="Internal extension" value="${esc(v)}" required>${mini("dropTarget", "X", "Remove extension")}</div>`;
+}
+function destinationLabel(value) {
+  const route = (S.options?.forward_targets || []).find(r => r.id === value);
+  return esc(route ? route.name + " (" + value + ")" : value || "—");
+}
+function destinationField(name, label, value, optional=false) {
+  const list = (S.options?.forward_targets || []).map(r=>`<option value="${esc(r.id)}" label="${esc(r.name)}"></option>`).join("");
+  return `<label>${esc(label)}<input name="${name}" list="dest-${name}" value="${esc(value || "")}" placeholder="Number, route:ID or group:ID" ${optional ? "" : "required"}><datalist id="dest-${name}">${list}</datalist></label>`;
+}
+function forwardingHistory() {
+  let rows = (S.cdr || []).filter(x => x.forward_route || x.direction === "forwarded" || x.ingress).filter(matches);
+  return head("Forwarding CDR", can("export") ? btn("export","Export CSV","Download") : "") + tabs()
+    + `<section class="card">${bar()}${table(["Time","Caller","DID","Route","Group","Result","Duration"], rows.slice(0,limit).map(x=>[stamp(x.start),esc(x.src),esc(x.dest),esc(x.forward_route || "—"),esc(x.forward_group || "—"),esc(x.state),x.seconds+"s"]), "No forwarding calls yet")}${more(rows)}</section>`;
 }
 function editForward(id, src) {
   let x = find("forward", id) || {
@@ -454,9 +483,9 @@ function editForward(id, src) {
     `<div class="twoCol">${admin() && !id ? `<label>Source number<input name="id" list="assignedNumbers" value="${esc(src || "")}" placeholder="DID or extension" required><datalist id="assignedNumbers">${opts.map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist></label>` : id ? field("id|Source number", x) : `<label>Source number${select("id", opts, source)}</label>`}${field("name|Label|optional", x)}</div>
  <div class="twoCol"><label>Forward calls${select("when", conditions, x.when)}</label><label>Ring strategy${select("strategy", strategies, x.strategy)}</label></div>
  ${workingHours(x)}
- <div id="ringList">${field("target|First destination", x)}${(x.alternates || "").split(",").filter(Boolean).map(destinationInput).join("")}</div>
- <div>${btn("moretarget", "Add extension", "Plus", "link")}<p>For a single destination use an extension, queue, IVR or permitted +E.164 number. Ring lists use up to eight internal extensions.</p></div>
- <div class="twoCol">${field("timeout|Ring seconds per step|number|20", x)}${field("fallback|If unanswered (optional)|optional", x)}</div>
+ <div id="ringList">${destinationField("target","First destination",x.target)}${(x.alternates || "").split(",").filter(Boolean).map(destinationInput).join("")}</div>
+ <div>${btn("moretarget", "Add extension", "Plus", "link")}<p>Choose an assigned route:ID or group:ID, extension, queue, IVR or permitted +E.164 number. Ring lists use up to eight internal extensions.</p></div>
+ <div class="twoCol">${field("timeout|Ring seconds per step|number|20", x)}${destinationField("fallback","If unanswered (optional)",x.fallback,true)}</div>
  ${checkbox("enabled", "1", "Enable forwarding", x.enabled)}`,
     "forward:" + (id || ""),
     "save",
@@ -498,10 +527,10 @@ function forwardingPanel() {
     head(
       "Call forwarding",
       can("forward.create")
-        ? btn("add:forward", "Add forwarding", "Plus", "primary")
-        : "",
+        ? btn("add:forward", "Add forwarding", "Plus", "primary") + btn("bulkForward", "Bulk update", "Layers3")
+        : can("forward.write") ? btn("bulkForward", "Bulk update", "Layers3") : "",
       "Choose where calls ring and how to handle missed calls.",
-    ) +
+    ) + tabs() + (admin() && !S.ip_forward ? '<p class="desc">IP forwarding is disabled at the service level. Configure approved networks and enable it in the server environment.</p>' : "") +
     `<div class="accessStats card">${[
       ["Assigned numbers", assigned.length, "Hash"],
       [
@@ -527,7 +556,7 @@ function forwardingPanel() {
      .slice(0, limit)
      .map((x) => [
        `<b>${esc(format(x.id))}</b><small>${esc(x.name)}</small>`,
-       `<b>${esc(format(x.target))}${x.alternates ? " +" + x.alternates.split(",").length : ""}</b><small>${x.alternates ? esc(strategies[x.strategy]) : "Single destination"}</small>`,
+       `<b>${destinationLabel(x.target)}${x.alternates ? " +" + x.alternates.split(",").length : ""}</b><small>${x.alternates ? esc(strategies[x.strategy]) : "Single destination"}</small>`,
        `${esc(conditions[x.when])}${x.when === "schedule" ? `<small>${hm(x, "start")} – ${hm(x, "end")} · ${esc(x.zone)}</small>` : ""}`,
        esc(x.fallback || "—"),
        write
@@ -571,4 +600,27 @@ function emailSettings() {
     "smtp",
     "Save settings",
   );
+}
+
+function interpreterSettings() {
+  if (!admin()) return;
+  const v = S.interpreter || {};
+  const secret = (n, label, present) => `<label>${esc(label)}<input name="${n}" type="password" autocomplete="new-password" placeholder="${present ? "Configured; leave blank to keep" : "Optional for local providers"}"></label>`;
+  modal("Interpreter provider", `<p>Configure one provider pipeline for this workspace. No call audio is sent until a participant with permission explicitly confirms both parties' consent. Keys stay on the PBX.</p>
+  <label>Protocol${select("mode",{realtime:"OpenAI realtime translation (audio-to-audio)",openai:"OpenAI-compatible chat (GPT, local or other models)",anthropic:"Anthropic Messages (Claude)",opencode:"OpenCode inference gateway (chat compatible)"},v.mode || "realtime")}</label>
+  ${field("url|Full realtime WebSocket or LLM HTTP endpoint|optional",v)}
+  ${secret("api_key","Translation / realtime API key",v.has_key)}
+  <h3>Speech pipeline (not required in realtime mode)</h3>
+  <p>Use independently configured OpenAI-compatible transcription and WAV synthesis endpoints for text models.</p>
+  ${field("model|Translation model ID|optional",v)}
+  ${field("stt_url|Speech-to-text full endpoint|optional",v)}
+  ${field("stt_model|Transcription model ID|optional",v)}
+  ${secret("stt_key","Speech-to-text API key",v.has_stt_key)}
+  ${field("tts_url|Text-to-speech full endpoint|optional",v)}
+  ${field("tts_model|Speech synthesis model ID|optional",v)}
+  ${field("voice|Voice ID|optional",v)}
+  ${secret("tts_key","Text-to-speech API key",v.has_tts_key)}
+  ${checkbox("enabled","1","Enable interpreter for this workspace",v.enabled !== false)}
+  ${checkbox("clear_keys","1","Clear blank API keys instead of retaining them",false)}
+  <p>Use HTTPS or WSS. A local loopback provider requires explicit server configuration. Text-only translation is turn-based, with higher latency than speech-native streaming.</p>`, "interpreter","interpreter","Save provider");
 }

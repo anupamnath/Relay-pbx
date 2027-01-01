@@ -5,6 +5,7 @@ from email.message import Message
 from urllib.request import parse_http_list, parse_keqv_list
 from store import DIAL, digest, uid, require
 from media import Leg, lib
+from routing import available_ingress, permitted_ip
 
 REASONS = {
     100: "Trying",
@@ -17,6 +18,7 @@ REASONS = {
     408: "Request Timeout",
     480: "Temporarily Unavailable",
     481: "Call/Transaction Does Not Exist",
+    483: "Too Many Hops",
     486: "Busy Here",
     487: "Request Terminated",
     488: "Not Acceptable Here",
@@ -231,6 +233,7 @@ class SipLeg(Leg):
         self.tag = token()
         self.branch = "z9hG4bK" + token()
         self.seq = 1
+        self.hops = 68
         self.version = 1
         self.ack = self.final = None
         self.trying = False
@@ -256,7 +259,7 @@ class SipLeg(Leg):
             self.seq += 1
         h = [
             ("Via", f"SIP/2.0/UDP {self.sip.domain};branch={branch};rport"),
-            ("Max-Forwards", "68"),
+            ("Max-Forwards", str(self.hops)),
             ("From", self.local),
             ("To", self.original_to if method == "CANCEL" else self.remote),
             ("Call-ID", self.id),
@@ -418,6 +421,7 @@ class SIP(asyncio.DatagramProtocol):
             if n
         ]
         self.reg, self.legs, self.cache, self.challenges, self.hits = {}, {}, {}, {}, {}
+        self.probes = {}
 
     async def listen(self):
         self.sock, _ = await asyncio.get_running_loop().create_datagram_endpoint(
@@ -507,6 +511,25 @@ class SIP(asyncio.DatagramProtocol):
             ],
         )
 
+    async def probe(self, addr):
+        if not permitted_ip(addr[0]) or addr in ((self.ip, self.port), (self.bind, self.port)):
+            return "Unknown"
+        ident, branch, localtag = uid(), "z9hG4bK" + token(), token()
+        f = asyncio.get_running_loop().create_future()
+        self.probes[ident, addr] = f, branch, localtag
+        uri = f"sip:relay@{addr[0]}:{addr[1]}"
+        headers = [("Via", f"SIP/2.0/UDP {self.domain};branch={branch};rport"),
+                   ("From", f"<sip:relay@{self.domain}>;tag={localtag}"),
+                   ("To", f"<{uri}>"), ("Call-ID", ident), ("CSeq", "1 OPTIONS"),
+                   ("Max-Forwards", "5"), ("Contact", f"<sip:relay@{self.domain}>")]
+        try:
+            self.send(message(f"OPTIONS {uri} SIP/2.0", headers), addr)
+            return await asyncio.wait_for(f, 2)
+        except (asyncio.TimeoutError, OSError):
+            return "Down"
+        finally:
+            self.probes.pop((ident, addr), None)
+
     def datagram_received(self, data, addr):
         if data in (b"\r\n", b"\r\n\r\n") or addr[1] < 1024:
             return
@@ -523,6 +546,11 @@ class SIP(asyncio.DatagramProtocol):
             first, h, body = parse(data)
             leg = self.legs.get((h["Call-ID"], addr))
             if first.startswith("SIP/2.0 "):
+                probe = self.probes.get((h["Call-ID"], addr))
+                if probe and h["CSeq"] == "1 OPTIONS" and probe[1] in h["Via"] and tag(h["From"]) == probe[2]:
+                    code = int(first.split()[1])
+                    if code >= 200 and not probe[0].done():
+                        probe[0].set_result("Up" if code < 400 or code in (401, 403, 405, 407) else "Down")
                 if leg:
                     leg.response(int(first.split()[1]), h, body)
                 return
@@ -599,6 +627,14 @@ class SIP(asyncio.DatagramProtocol):
             ):
                 r.reply(400)
                 return
+            if m == "INVITE":
+                hops = h.get("Max-Forwards", "69")
+                if not hops.isdecimal() or len(hops) > 3:
+                    r.reply(400)
+                    return
+                if int(hops) <= 1:
+                    r.reply(483)
+                    return
             t = "main"
             host = (
                 r.uri.split("@")[-1]
@@ -610,6 +646,7 @@ class SIP(asyncio.DatagramProtocol):
             if host.endswith(".relay"):
                 t = host[:-6]
             trunk = None
+            ingress = None
             db = self.pbx.db
             if m == "INVITE":
                 for w in db.tenants():
@@ -624,7 +661,11 @@ class SIP(asyncio.DatagramProtocol):
                         ):
                             t, trunk = w["id"], tr
                             break
-            if trunk:
+            if m == "INVITE" and not trunk:
+                match = available_ingress(db, addr, dest)
+                if match:
+                    t, ingress = match
+            if trunk or ingress:
                 n = number(h["From"]) or "anonymous"
                 if len(n) > 16:
                     n = "anonymous"
@@ -647,6 +688,7 @@ class SIP(asyncio.DatagramProtocol):
                         r.reply(400)
                         return
                     self.reg[t, n] = addr, uri, tm + ttl
+                self.pbx.mark_idle(t, n)
                 r.reply(
                     200,
                     extra=(
@@ -663,15 +705,16 @@ class SIP(asyncio.DatagramProtocol):
                     + [("Expires", str(ttl))],
                 )
                 return
-            a = SipLeg(self, n, addr, req=r, carrier=bool(trunk))
+            a = SipLeg(self, n, addr, req=r, carrier=bool(trunk or ingress))
             try:
                 a.rtp.remote(body)
             except ValueError:
                 r.reply(488)
                 return
+            a.hops = min(69, int(hops)) - 1
             r.reply(100)
             self.legs[a.id, addr] = a
-            self.pbx.start(t, a, dest, "inbound" if trunk else "internal")
+            self.pbx.start(t, a, dest, "inbound" if trunk or ingress else "internal", ingress=ingress)
         except (
             ValueError,
             IndexError,

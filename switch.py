@@ -5,6 +5,9 @@ from collections import defaultdict, deque
 from store import window, uid, now, money, require, LANGS
 from media import BEEP, RING, SILENCE, WebLeg, cost, mix, writer, Interpreter
 from sip import SIP, SipLeg
+from routing import split_target, permitted_ip, enabled as forwarding_enabled
+from access import member, route_access, scoped, allows
+from providers import active_profile
 
 
 def active(rule):
@@ -22,6 +25,10 @@ class Switch:
         self.lines = {}
         self.waiting = defaultdict(deque)
         self.rooms = defaultdict(set)
+        self.route_calls = defaultdict(set)
+        self.route_health = {}
+        self.idle_since = {}
+
         self.sip = SIP(self, bind, ip, port, rtp)
         self.limit = int(os.getenv("RELAY_MAX_CALLS", "32"))
         self.paid_cap = int(os.getenv("RELAY_PAID_LIMIT", "3600"))
@@ -33,6 +40,43 @@ class Switch:
     async def listen(self):
         await self.sip.listen()
         self.worker = asyncio.create_task(self.media_clock())
+        self.health_worker = asyncio.create_task(self.check_routes())
+
+    async def check_routes(self):
+        while True:
+            current = {}
+            if forwarding_enabled():
+                for tenant in self.db.tenants():
+                    t = tenant["id"]
+                    for r in self.db.rows(t, "froute"):
+                        if r["enabled"] and r["probe"] and permitted_ip(r["host"]):
+                            current[t, r["id"]] = await self.sip.probe((r["host"], r["port"]))
+            self.route_health = current
+            await asyncio.sleep(20)
+
+    def route_status(self, t, r):
+        return self.route_health.get((t, r), "Unknown")
+
+    def mark_idle(self, t, n):
+        key = t, n
+        if self.status(t, n) == "Available":
+            self.idle_since.setdefault(key, time.monotonic())
+        else:
+            self.idle_since.pop(key, None)
+        return self.idle_since.get(key, float("inf"))
+
+    def take_slot(self, key, call, limit):
+        used = self.route_calls[key]
+        if len(used) >= limit and call.id not in used:
+            return False
+        used.add(call.id)
+        return True
+
+    def free_slot(self, key, call):
+        self.route_calls[key].discard(call.id)
+        if not self.route_calls[key]:
+            self.route_calls.pop(key, None)
+
 
     async def stop(self):
         for call in list(self.calls.values()):
@@ -43,12 +87,13 @@ class Switch:
             *(c.worker for c in list(self.calls.values())), return_exceptions=True
         )
         self.worker.cancel()
-        await asyncio.gather(self.worker, return_exceptions=True)
+        self.health_worker.cancel()
+        await asyncio.gather(self.worker, self.health_worker, return_exceptions=True)
         self.sip.sock.close()
         self.db.conn.close()
 
-    def start(self, t, a, dest, direction="internal", lead=""):
-        c = Call(self, t, a, dest, direction, lead)
+    def start(self, t, a, dest, direction="internal", lead="", ingress=None):
+        c = Call(self, t, a, dest, direction, lead, ingress)
         self.calls[c.id] = c
         if len(self.calls) > self.limit:
             c.end("Capacity")
@@ -57,6 +102,7 @@ class Switch:
                 c.end("Busy")
             else:
                 self.lines[t, a.who] = c
+                self.mark_idle(t, a.who)
         c.worker = asyncio.create_task(c.run())
         return c
 
@@ -90,6 +136,7 @@ class Switch:
             addr, uri, _ = self.sip.get(c.t, n)
             leg = SipLeg(self.sip, n, addr, uri)
         self.lines[c.t, n] = c
+        self.mark_idle(c.t, n)
         return leg
 
     async def media_clock(self):
@@ -98,6 +145,11 @@ class Switch:
         while True:
             if tick % 250 == 0:
                 self.sip.clean()
+                for workspace in self.db.tenants():
+                    t = workspace["id"]
+                    for ext in self.db.rows(t, "extension"):
+                        self.mark_idle(t, ext["id"])
+
             for c in tuple(self.calls.values()):
                 try:
                     c.frame(tick)
@@ -116,7 +168,7 @@ class Switch:
 
 
 class Call:
-    def __init__(self, pbx, t, a, dest, direction, lead):
+    def __init__(self, pbx, t, a, dest, direction, lead, ingress=None):
         self.pbx, self.db, self.t = pbx, pbx.db, t
         self.a, self.b = a, None
         a.call = self
@@ -140,6 +192,10 @@ class Call:
         self.allow_external = False
         self.want_record = False
         self.beep = 0
+        self.ingress = ingress
+        self.forward_route = self.forward_group = ""
+        self.route_attempts = []
+        self.route_owner = ""
 
     def info(self):
         return dict(
@@ -157,6 +213,11 @@ class Call:
             captions=self.ai.text if self.ai else [],
             recording=bool(self.rec),
             lead=self.lead,
+            forward_route=self.forward_route,
+            forward_group=self.forward_group,
+            ingress=self.ingress["id"] if self.ingress else "",
+            route_attempts=list(self.route_attempts),
+
         )
 
     def end(self, reason="Ended"):
@@ -209,7 +270,7 @@ class Call:
         elif action == "transfer":
             target = data["target"]
             require(
-                not self.rate and self.pbx.status(self.t, target) == "Available",
+                not self.rate and not self.forward_route and self.pbx.status(self.t, target) == "Available",
                 "Choose an available internal extension on a free call",
             )
             self.disable_ai()
@@ -219,7 +280,7 @@ class Call:
                 self.disable_ai()
                 return
             require(
-                self.pbx.ai and data.get("consent") is True and not self.hold,
+                active_profile(self.db, self.t) and data.get("consent") is True and not self.hold,
                 "Configure the provider and confirm consent",
             )
             langs = [data["from"], data["to"]]
@@ -228,7 +289,7 @@ class Call:
                 "Choose two different languages",
             )
             self.notice = ""
-            self.ai = Interpreter(self, langs)
+            self.ai = Interpreter(self, langs, active_profile(self.db, self.t))
         else:
             raise ValueError("Unknown control")
 
@@ -284,8 +345,10 @@ class Call:
 
     def release(self, leg, reason):
         leg.close(reason)
-        if self.pbx.lines.get((self.t, leg.who)) is self:
+        if not getattr(leg, "route_id", "") and self.pbx.lines.get((self.t, leg.who)) is self:
             self.pbx.lines.pop((self.t, leg.who), None)
+            self.pbx.mark_idle(self.t, leg.who)
+
 
     async def ring(self, legs, timeout, caller):
         self.candidates = legs
@@ -295,6 +358,8 @@ class Call:
         for b in legs:
             b.call = self
             if isinstance(b, SipLeg):
+                if isinstance(self.a, SipLeg):
+                    b.hops = self.a.hops
                 await b.open()
             if not self.stopped.is_set():
                 b.ring(caller)
@@ -367,6 +432,99 @@ class Call:
         b = SipLeg(self.pbx.sip, n, (tr["host"], tr["port"]), uri, carrier=True)
         return await self.ring([b], timeout, tr["caller"])
 
+    def release_reservation(self):
+        if self.rate and not self.paid:
+            with self.db.conn:
+                self.db.sql("DELETE FROM reserved WHERE id=? AND tenant=?", (self.id, self.t))
+            self.rate = None
+            self.duration = 3600
+
+    def route_policy(self, target):
+        if not self.route_owner:
+            return True
+        a = member(self.db, self.t, self.route_owner)
+        return bool(a and allows(a, "forward") and scoped(a, "forward", self.route_source)
+                    and route_access(a, target))
+
+    async def ip_route(self, target):
+        ref = split_target(target)
+        if not ref or not forwarding_enabled() or not self.route_policy(target):
+            return "Forbidden"
+        kind, ident = ref
+        obj = self.db.get(self.t, kind, ident)
+        if not obj or not obj["enabled"]:
+            return "Not found"
+        group_key = None
+        if kind == "fgroup":
+            group_key = (self.t, "group", ident)
+            if not self.pbx.take_slot(group_key, self, obj["limit"]):
+                return "Capacity"
+            self.forward_group = ident
+            routes = obj["members"].split(",")
+            if obj["strategy"] == "round-robin":
+                pos = self.pbx.cursor[group_key] % len(routes)
+                self.pbx.cursor[group_key] += 1
+                routes = routes[pos:] + routes[:pos]
+        else:
+            routes = [ident]
+        last = "Unregistered"
+        try:
+            for rid in routes:
+                if self.stopped.is_set() or not self.route_policy(target):
+                    break
+                route = self.db.get(self.t, "froute", rid)
+                if not route or not route["enabled"] or not permitted_ip(route["host"]):
+                    continue
+                addr = route["host"], route["port"]
+                if (addr == (self.pbx.sip.ip, self.pbx.sip.port)
+                    or addr == (self.pbx.sip.bind, self.pbx.sip.port)
+                    or addr == getattr(self.a, "addr", None)):
+                    last = "Routing loop"
+                    continue
+                if route["probe"] and self.pbx.route_status(self.t, rid) == "Down":
+                    continue
+                key = (self.t, "route", rid)
+                if not self.pbx.take_slot(key, self, route["limit"]):
+                    last = "Capacity"
+                    continue
+                try:
+                    price = money(route["price"])
+                    target_user = route["user"] or self.dest
+                    if self.db.get(self.t, "dnc", target_user):
+                        last = "Forbidden"
+                        continue
+                    if price:
+                        if not self.pbx.pstn or not self.allow_external:
+                            last = "Forbidden"
+                            continue
+                        account = next(w for w in self.db.tenants() if w["id"] == self.t)
+                        available = account["balance"] + account["credit"] - account["held"]
+                        block = route["block"]
+                        affordable = (available * 60 // price // block) * block
+                        self.duration = min(self.pbx.paid_cap, affordable)
+                        if self.duration < block:
+                            last = "Insufficient credit"
+                            continue
+                        self.db.reserve(self.t, self.id, cost(self.duration, price, block))
+                        self.rate = route
+                    self.forward_route = rid
+                    self.route_attempts.append(rid)
+                    if self.direction == "inbound":
+                        self.direction = "forwarded"
+                    leg = SipLeg(self.pbx.sip, target_user, addr,
+                                 f"sip:{target_user}@{addr[0]}:{addr[1]}", carrier=True)
+                    leg.route_id = rid
+                    last = await self.ring([leg], route["timeout"], route["caller"] or self.a.who)
+                    if self.stopped.is_set() or self.connected or self.paid or last in ("Ended", "Transfer"):
+                        return last
+                finally:
+                    self.release_reservation()
+                    self.pbx.free_slot(key, self)
+            return last
+        finally:
+            if group_key:
+                self.pbx.free_slot(group_key, self)
+
     async def queue(self, obj):
         key = self.t, obj["id"]
         q = self.pbx.waiting[key]
@@ -384,7 +542,10 @@ class Call:
                         else 0
                     )
                     legs = []
-                    for n in members[j:] + members[:j]:
+                    order = members[j:] + members[:j]
+                    if obj["mode"] == "longest-idle":
+                        order = sorted(members, key=lambda n: self.pbx.mark_idle(self.t, n))
+                    for n in order:
                         phone = self.pbx.phones.get((self.t, n))
                         if (
                             phone
@@ -451,6 +612,11 @@ class Call:
             self.single_timeout = rule.get("timeout")
             return choices[0], ""
         if len(choices) == 1 and not self.db.get(self.t, "extension", choices[0]):
+            if split_target(choices[0]):
+                why = await self.ip_route(choices[0])
+                if self.stopped.is_set() or self.connected or self.paid:
+                    return "", why
+                return fallback, why
             if choices[0].startswith("+"):
                 why = await self.outbound(choices[0], rule.get("timeout", 40))
                 if self.stopped.is_set() or self.paid:
@@ -510,19 +676,26 @@ class Call:
             inbound = self.direction == "inbound" and len(self.visited) == 1
             did = get("did") if inbound else None
             if inbound and not did:
+                if self.ingress:
+                    return await self.ip_route(self.ingress["target"])
                 return "Not found"
             rule = get("forward")
             if rule and active(rule):
+                self.route_owner, self.route_source = rule.get("_owner", ""), rule["id"]
                 n, last = await self.follow(rule)
                 if not n:
                     return last
                 continue
             if rule and rule["when"] == "schedule" and rule.get("closed"):
+                self.route_owner, self.route_source = rule.get("_owner", ""), rule["id"]
                 n = rule["closed"]
                 continue
             if did:
+                self.route_owner, self.route_source = did.get("_owner", ""), did["id"]
                 n = did["target"]
                 continue
+            if split_target(n):
+                return await self.ip_route(n)
             if n.startswith("+"):
                 return await self.outbound(n, ring_timeout or 40)
             if obj := get("extension"):
@@ -546,6 +719,7 @@ class Call:
                     "No answer": "noanswer",
                 }.get(last)
                 if rule and rule["when"] == condition:
+                    self.route_owner, self.route_source = rule.get("_owner", ""), rule["id"]
                     n, last = await self.follow(rule)
                     if not n:
                         return last
@@ -598,7 +772,18 @@ class Call:
             else:
                 self.allow_external = os.getenv("RELAY_PAID_FORWARD") == "1"
             if not self.stopped.is_set():
-                self.end(await self.route(self.dest))
+                if self.ingress:
+                    ingress_key = (self.t, "ingress", self.ingress["id"])
+                    if not self.pbx.take_slot(ingress_key, self, self.ingress["limit"]):
+                        self.end("Capacity")
+                    else:
+                        try:
+                            self.end(await self.route(self.dest))
+                        finally:
+                            self.pbx.free_slot(ingress_key, self)
+                else:
+                    self.end(await self.route(self.dest))
+
         except asyncio.CancelledError:
             self.end("Stopped")
         except Exception:

@@ -4,11 +4,14 @@ import asyncio, hashlib, hmac, os, re, secrets, smtplib, ssl
 from email.message import EmailMessage
 from aiohttp import web
 from store import KINDS, now, require, password, public, uid, verify
+from routing import split_target
 
 SCOPES = {
     "numbers": ("extension", "did"),
     "campaigns": ("campaign",),
     "queues": ("queue",),
+    "routes": ("froute",),
+    "route_groups": ("fgroup",),
 }
 MODULES = set(KINDS) | {
     "users",
@@ -60,13 +63,20 @@ def scoped(a, k, i):
         "campaign": "campaigns",
         "lead": "campaigns",
         "queue": "queues",
+        "froute": "routes",
+        "fgroup": "route_groups",
     }.get(k)
-    return not scope or "*" in a[scope] or i in a[scope]
+    return not scope or "*" in a.get(scope, []) or i in a.get(scope, [])
+
+
+def route_access(a, target):
+    ref = split_target(target)
+    return not ref or scoped(a, *ref)
 
 
 def covers(parent, child):
     return set(child["grants"]) <= set(parent["grants"]) and all(
-        "*" in parent[k] or set(child[k]) <= set(parent[k]) for k in SCOPES
+        "*" in parent.get(k, []) or set(child.get(k, [])) <= set(parent.get(k, [])) for k in SCOPES
     )
 
 
@@ -85,7 +95,7 @@ def member(db, t, email):
             or not covers(parent, a)
         ):
             return None
-    return a
+    return {**a, **{k: a.get(k, []) for k in SCOPES}}
 
 
 def available(db, t, a):
@@ -105,7 +115,7 @@ def available(db, t, a):
 def members(db, t, a):
     return (
         [
-            public(x)
+            public({**x, **{k: x.get(k, []) for k in SCOPES}})
             for x in db.rows(t, "member")
             if a["id"] == "admin" or x["owner"] == a["id"]
         ]
@@ -144,6 +154,9 @@ def save_member(db, t, a, x):
     if "control" in grants:
         grants.update(["live", "allcalls"])
     permit(root or not (grants & {"users", "users.write"}))
+    # Trunk addresses and route definitions remain root-admin controlled.
+    grants -= {k for k in grants if k.split(".")[0] in ("froute", "fgroup", "ingress")}
+
     name = x["name"].strip()
     require(0 < len(name) <= 70 and name.isprintable(), "Check name")
     line = x.get("line", "")

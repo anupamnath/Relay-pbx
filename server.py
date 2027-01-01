@@ -18,9 +18,14 @@ from access import (
     smtp_config,
     configure_smtp,
     available,
+    route_access,
+    SCOPES,
+    covers,
 )
 from store import password, verify, uid
 from dialer import Desk, groups_for, reserved
+from routing import split_target, enabled as forwarding_enabled
+from providers import active_profile, profile_view, configure as configure_interpreter
 
 ACCOUNT = web.RequestKey("account", dict)
 
@@ -204,10 +209,10 @@ class Server:
 
     async def export(self, r):
         permit(allows(r[ACCOUNT], "export") and allows(r[ACCOUNT], "history"))
-        keys = "id start src dest target direction seconds state reason billsec amount".split()
+        keys = "id start src dest target direction seconds state reason billsec amount forward_route forward_group ingress".split()
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(keys[:-1] + ["micro_USD"])
+        w.writerow(["micro_USD" if k == "amount" else k for k in keys])
         for row in self.cdr(r, 100000):
             w.writerow(
                 [
@@ -216,7 +221,7 @@ class Server:
                         if isinstance(v, str) and v.startswith(("+", "-", "=", "@"))
                         else v
                     )
-                    for v in (row[k] for k in keys)
+                    for v in (row.get(k, "") for k in keys)
                 ]
             )
         return web.Response(
@@ -261,9 +266,21 @@ class Server:
                 i for i in options["numbers"] if db.get(t, "extension", i)
             ]
             if not can("users.write"):
-                options = {"numbers": options["numbers"]}
+                options = {k: options[k] for k in ("numbers", "routes", "route_groups")}
         else:
             options = {}
+        # Users can select assigned routes/groups without seeing gateway IPs or configuration.
+        options["forward_targets"] = [
+            dict(id=prefix + ":" + v["id"], name=v["name"])
+            for kind, prefix in (("froute", "route"), ("fgroup", "group"))
+            for v in db.rows(t, kind)
+            if v["enabled"] and scoped(a, kind, v["id"])
+        ] if can("forward") or admin else []
+        for x in data["froute"]:
+            x["health"] = p.route_status(t, x["id"])
+            x["active"] = len(p.route_calls.get((t, "route", x["id"]), ()))
+        for x in data["fgroup"]:
+            x["active"] = len(p.route_calls.get((t, "group", x["id"]), ()))
         for x in data["extension"]:
             x["status"] = p.status(t, x["id"])
             x["device"] = (
@@ -360,8 +377,10 @@ class Server:
                 sip=p.sip.domain,
                 started=p.began,
                 now=now(),
-                ai=p.ai,
+                ai=bool(active_profile(db, t)),
+                interpreter=profile_view(db, t) if admin else {},
                 pstn=p.pstn,
+                ip_forward=forwarding_enabled(),
                 calls=calls,
                 cdr=history,
                 ledger=db.logs(t, "ledger") if can("billing") else [],
@@ -377,6 +396,22 @@ class Server:
         phone = self.pbx.phones.get((t, i))
         if phone:
             await phone.ws.close()
+
+    def check_forward(self, db, t, a, i, x, admin):
+        permit(scoped(a, "forward", i))
+        if not admin:
+            permit(db.get(t, "did", i) or db.get(t, "extension", i))
+            permit(all(route_access(a, x.get(f, "")) for f in ("target", "fallback", "closed")))
+        if not allows(a, "external"):
+            permit("+" not in "".join(x.get(f, "") for f in ("target", "fallback", "closed", "alternates")))
+
+    def save_forward(self, db, t, a, i, x, admin, edit):
+        self.check_forward(db, t, a, i, x, admin)
+        result = db.save(t, "forward", x, edit)
+        # Remember who created the forwarding policy so later revocation applies to route selection.
+        if not admin:
+            db.put(t, "forward", {**db.get(t, "forward", i), "_owner": a["id"]})
+        return result
 
     async def post(self, r):
         action = r.match_info["action"]
@@ -394,6 +429,63 @@ class Server:
         actor = r[SESSION]["user"]
         a = r[ACCOUNT]
         permit(self.sessions.get(r.cookies.get("relay", "")) is r[SESSION])
+        if action == "bulk_forward":
+            ids = x.get("ids")
+            require(isinstance(ids, list) and 1 <= len(ids) <= 500
+                    and all(isinstance(v, str) for v in ids) and len(set(ids)) == len(ids),
+                    "Choose 1–500 distinct configured numbers")
+            with db.conn:
+                for i in ids:
+                    require(db.get(t, "did", i) or db.get(t, "extension", i), "Choose configured numbers")
+                    old = db.get(t, "forward", i)
+                    permit(allows(a, "forward.write" if old else "forward.create"))
+                    data = {**(old or {}), "fallback": "", "closed": "", "when": "always", **{k: v for k, v in x.items() if k in (
+                        "target", "enabled", "when", "closed", "fallback", "zone", "days",
+                        "start", "start_min", "end", "end_min", "timeout")},
+                        "id": i, "alternates": ""}
+                    self.save_forward(db, t, a, i, data, admin, bool(old))
+                db.log(t, "audit", dict(event="Bulk forwarding updated", actor=actor, count=len(ids)))
+            return json_response({"count": len(ids)})
+        if action == "bulk_did":
+            permit(admin)
+            ids = x.get("ids")
+            require(isinstance(ids, list) and 1 <= len(ids) <= 500
+                    and all(isinstance(v, str) for v in ids) and len(set(ids)) == len(ids),
+                    "Enter 1–500 distinct DID numbers")
+            with db.conn:
+                for i in ids:
+                    db.save(t, "did", dict(id=i, trunk=x["trunk"], target=x["target"]))
+                db.log(t, "audit", dict(event="Bulk DID import", actor=actor, count=len(ids)))
+            return json_response({"count": len(ids)})
+        if action == "assign_routes":
+            permit(admin)
+            ids = x.get("users")
+            groups, routes = x.get("route_groups", []), x.get("routes", [])
+            require(isinstance(ids, list) and 1 <= len(ids) <= 500 and all(isinstance(v, str) for v in ids), "Choose users")
+            for k, vals in (("froute", routes), ("fgroup", groups)):
+                require(isinstance(vals, list) and all(isinstance(v, str) and db.get(t, k, v) for v in vals), "Choose existing routes/groups")
+            with db.conn:
+                for i in set(ids):
+                    row = db.get(t, "member", i)
+                    require(row, "Unknown user")
+                    # Replace explicit assignments; never grant wildcard implicitly.
+                    updated = dict(row, routes=sorted(set(routes)), route_groups=sorted(set(groups)), _revision=uid())
+                    if row["owner"] != "admin":
+                        parent = member(db, t, row["owner"])
+                        require(parent and covers(parent, updated), "Assignments exceed delegated parent access")
+                    db.put(t, "member", updated)
+                db.log(t, "audit", dict(event="Bulk route assignments updated", actor=actor, count=len(set(ids))))
+            for sid, session in list(self.sessions.items()):
+                if session["t"] == t and (session["user"] in ids or not member(db, t, session["user"])):
+                    self.sessions.pop(sid, None)
+            await self.close_revoked()
+            return json_response({"count": len(set(ids))})
+        if action == "interpreter":
+            permit(admin)
+            with db.conn:
+                configure_interpreter(db, t, x)
+                db.log(t, "audit", dict(event="Interpreter provider configuration updated", actor=actor))
+            return json_response({"ok": True})
         if action == "smtp":
             permit(admin)
             with db.conn:
@@ -445,6 +537,8 @@ class Server:
             "Check identifier",
         )
         if action in ("save", "delete"):
+            if k in ("froute", "fgroup", "ingress"):
+                permit(admin)
             permit(
                 k in KINDS
                 and allows(
@@ -477,16 +571,9 @@ class Server:
                     )
                 )
             if k == "forward" and action == "save":
-                if not admin:
-                    permit(db.get(t, "did", i) or db.get(t, "extension", i))
-                if not allows(a, "external"):
-                    permit(
-                        "+"
-                        not in "".join(
-                            x.get(f, "")
-                            for f in ["target", "fallback", "closed", "alternates"]
-                        )
-                    )
+                self.check_forward(db, t, a, i, x, admin)
+            if k == "did" and action == "save" and split_target(x.get("target", "")):
+                permit(admin)
             if k == "extension" and action == "save" and x.get("outbound"):
                 permit(allows(a, "external"))
             if k == "did" and action == "save" and x.get("target", "").startswith("+"):
@@ -543,7 +630,9 @@ class Server:
                         (t, i) not in self.pbx.lines,
                         "End the call before disabling the extension",
                     )
-                result = db.save(t, k, x, bool(x.get("edit")))
+                result = (self.save_forward(db, t, a, i, x, admin, bool(x.get("edit")))
+                          if k == "forward" else db.save(t, k, x, bool(x.get("edit"))))
+
                 revoke = k == "extension" and (
                     bool(x.get("password")) or not result["enabled"]
                 )
@@ -556,6 +645,16 @@ class Server:
                     "Hang up before deleting",
                 )
                 revoke = k == "extension"
+                if k in ("froute", "fgroup"):
+                    prefix, scope = ("route:", "routes") if k == "froute" else ("group:", "route_groups")
+                    target = prefix + i
+                    require(not any(i in m.get(scope, []) for m in db.rows(t, "member")), "Remove explicit route assignments first")
+                    for related in ("forward", "did", "ingress"):
+                        for row in db.rows(t, related):
+                            require(target not in (row.get("target"), row.get("fallback"), row.get("closed")),
+                                    f"In use by {related} {row['id']}")
+                    if k == "froute":
+                        require(not any(i in g["members"].split(",") for g in db.rows(t, "fgroup")), "Remove route from groups first")
                 references = {
                     "campaign": ("lead",),
                     "trunk": ("rate", "did"),

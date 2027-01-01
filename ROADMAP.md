@@ -11,9 +11,14 @@ A community-driven direction, not a promised release schedule. Proposals welcome
 - Pilot balance/credit ledger, rated call reservations, CDR and export.
 - Optional provider-backed interpreter and isolated automated tests.
 
-## Near-term priorities
+## 0.3 — forwarding and provider expansion
+- [x] Dedicated IP forwarding routes, group strategies, trusted IP-to-IP ingress, caps and forwarding CDRs.
+- [x] Bulk forwarding/DID import and explicit route/group assignments.
+- [x] Longest-idle inbound queue strategy.
+- [x] Configurable native realtime and STT/LLM/TTS interpreter provider profiles.
+- [x] Local acceptance and permission tests.
 
-- [ ] Add a longest-idle inbound queue strategy with clear ready-time semantics, tie-breaking and tests for concurrent calls.
+## Near-term priorities
 - [ ] Refine targeted permissions, DID/extension/group assignment UX and responsive mobile layouts.
 - [ ] Add browser automation for operator console and agent flows.
 - [ ] Validate Docker and systemd deployment on clean Linux VPS labs; test actual carrier/softphone interoperation.

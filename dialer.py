@@ -109,6 +109,7 @@ class Desk:
     def change(self, phase, reason=""):
         self.phase, self.reason = phase, reason
         self.phone.paused = phase not in ("Ready", "Waiting")
+        self.p.mark_idle(self.t, self.phone.ext)
         self.report()
 
     def eligible(self, row, campaign):

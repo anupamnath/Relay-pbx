@@ -8,7 +8,7 @@
 
 [![Self-test](https://github.com/anupamnath/Relay-pbx/actions/workflows/ci.yml/badge.svg)](https://github.com/anupamnath/Relay-pbx/actions/workflows/ci.yml)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-0.2-166c50)](docs/SCOPE.md)
+[![Release](https://img.shields.io/badge/version-0.3-166c50)](docs/SCOPE.md)
 [![Deployment](https://img.shields.io/badge/deployment-Linux%20x86%E2%80%9364-334155)](docs/DEPLOYMENT.md)
 [![Status](https://img.shields.io/badge/status-private%20pilot-amber)](docs/SCOPE.md)
 
@@ -27,7 +27,7 @@ Relay PBX is an independent, self-hosted phone system that brings together day-t
 Instead of maintaining a separate administrative panel for every task, create isolated workspaces, assign extensions to individual users, route incoming numbers, manage agents and review calls from one console. Relay has its own SIP and media engine; it does not require a running Asterisk, FreeSWITCH, MagnusBilling or VICIdial instance.
 
 > [!IMPORTANT]
-> **Version 0.2 is a private-network pilot, not a production-certified carrier platform.** SIP signaling uses UDP and desk-phone media uses unencrypted RTP. Start on loopback or a trusted, isolated network. Do not expose the SIP or HTTP listener to the public internet, use emergency numbers, or rely on this release for unattended production traffic or real-money settlement. See [security boundaries](docs/OPERATIONS.md) and [implementation scope](docs/SCOPE.md).
+> **Version 0.3 is a private-network pilot, not a production-certified carrier platform.** SIP signaling uses UDP and desk-phone media uses unencrypted RTP. Start on loopback or a trusted, isolated network. Do not expose the SIP or HTTP listener to the public internet, use emergency numbers, or rely on this release for unattended production traffic or real-money settlement. See [security boundaries](docs/OPERATIONS.md) and [implementation scope](docs/SCOPE.md).
 
 ## The platform at a glance
 
@@ -36,10 +36,10 @@ Instead of maintaining a separate administrative panel for every task, create is
 | Workspaces & access | Separate tenants, named email accounts, assign a browser extension, granular permissions and resource scopes, constrained delegation, optional SMTP email codes |
 | SIP & WebRTC | Register compatible private-network SIP endpoints, use the separate browser softphone, internal calls, G.711 media, hold, transfer, voicemail, conferences and optional WAV recording |
 | Inbound routing | Configure authorized IP-authenticated trunks, map exact DID or toll-free numbers to extensions, queues or IVRs, use DTMF menus and fallbacks |
-| Forwarding | Dedicated forwarding controls for unconditional, scheduled, busy, offline or no-answer rules; internal Follow Me lists and explicitly authorized external destinations |
+| Forwarding | Dedicated routes and groups, priority/round-robin failover, IP-to-IP ingress rules, bulk DID and forwarding controls, assigned customer routes, schedules, capacity and forwarding CDRs |
 | Contact center | Agent ready/pause, inbound group selection, manual/preview/progressive dialing, dispositions, callbacks, suppression and consent flags |
 | Pilot billing | Workspace credit and balance, longest-prefix rate selection, reservations, rounded charging, call detail records and CSV export |
-| Voice interpreter | Optional provider-backed two-party live translation, captions and fallback to original audio; consent required |
+| Voice interpreter | Optional native realtime audio translation or configurable STT → GPT/Claude/OpenCode-compatible LLM → TTS pipeline, captions and direct-audio fallback; consent required |
 | Administration | Web console, agent roster, basic call history, live call control, audit events and SQLite-backed settings |
 
 The design learns from the workflows of FusionPBX, MagnusBilling and VICIdial, while keeping forwarding in its own dedicated module. It does not include those products or promise feature parity with them or DialClear. See the [reference comparison](docs/WORKFLOWS.md).
@@ -93,7 +93,7 @@ flowchart TD
 
 A portal user is not the same thing as a SIP extension or a purchased telephone number. An extension is assigned to a user for browser calling; a DID is provisioned separately at a carrier, then mapped to a routing destination at Relay. Queue membership and the user's allowed group assignments both matter.
 
-**Example:** one inbound DID → IVR 500 → press 1 → queue 600 → available extension 101 or 102 → CDR. The current queue strategies are ordered, rotating (round-robin) and simultaneous. Longest-idle dispatch is on the roadmap, not part of the saved 0.2 engine.
+**Example:** one inbound DID → IVR 500 → press 1 → queue 600 → available extension 101 or 102 → CDR. The current queue strategies are ordered, rotating (round-robin) and simultaneous. Longest-idle dispatch is now available as an additional queue strategy.
 
 ## Quick start
 
@@ -147,6 +147,7 @@ Then open the same local URL. The tunnel does not carry SIP or WebRTC UDP media;
 | [Full original quick-start guide](docs/QUICKSTART.md) | Use the packaged binary, source runtime and initial pilot examples |
 | [Accounts, permissions and workflows](docs/WORKFLOWS.md) | Configure email verification, delegation, scope, callbacks and forwarding |
 | [Operations and troubleshooting](docs/OPERATIONS.md) | Understand ports, SIP/media constraints, rated calls, backups, configuration and recovery |
+| [Forwarding and IP routes](docs/FORWARDING.md) | Configure IP-to-IP forwarding, multiple routes/groups and customer assignments |
 | [Live interpreter setup](docs/INTERPRETER.md) | Connect an optional translation provider and test consented calls |
 | [Implementation scope and tests](docs/SCOPE.md) | Understand the architecture, coverage and missing functionality |
 | [Source and third-party dependencies](docs/SOURCES.md) | Rebuild the native library and preserve required attribution |

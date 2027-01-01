@@ -1,7 +1,7 @@
 services:
   relay:
     build: .
-    image: relay-pbx:0.2
+    image: relay-pbx:0.3
     network_mode: host
     restart: unless-stopped
     read_only: true

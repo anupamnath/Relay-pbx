@@ -128,3 +128,7 @@ For an update, preserve the original executable/source and offline database back
 | No paid outbound route | Paid switches deliberately default off; check approved test balance, permissions, rate and trunk |
 
 For full details, see [OPERATIONS.md](OPERATIONS.md) and [SECURITY.md](../SECURITY.md).
+
+## Upgrading to 0.3
+
+Back up the full data directory before switching versions. The new routing objects and provider profiles are additive. Old accounts default to no explicit route assignments. IP forwarding is disabled by default; enable only after following [Forwarding](FORWARDING.md). For a source or Docker deployment, rebuild from the 0.3 source tree and run self-tests before changing the service.

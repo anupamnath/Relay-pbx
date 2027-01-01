@@ -110,3 +110,7 @@ The interpreter is optional and needs a supported configured streaming translati
 ## Tutorial 9 — Health and maintenance
 
 Run `bash start.sh --self-test` before deploying an update. Check [test scope](SCOPE.md) and keep a versioned offline backup. For operational and startup guidance, see [DEPLOYMENT.md](DEPLOYMENT.md) and [OPERATIONS.md](OPERATIONS.md). Do not store real account data or recordings in GitHub issues or source control.
+
+## Route-based forwarding and AI provider setup
+
+See the [Forwarding guide](FORWARDING.md) for direct IP routes, multi-route groups, bulk assigned numbers and IP-to-IP policies. See [Interpreter setup](INTERPRETER.md) for OpenAI-compatible, Anthropic and OpenCode inference gateways.

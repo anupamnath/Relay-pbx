@@ -5,8 +5,9 @@ import os, hashlib, hmac, ipaddress, json, re, secrets, sqlite3, time
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
+from routing import KEY, PREFIX, split_target, permitted_ip
 
-KINDS = "extension trunk did rate forward queue ivr room campaign lead dnc".split()
+KINDS = "extension trunk did rate forward queue ivr room campaign lead dnc froute fgroup ingress".split()
 LANGS = "en es fr de ja pt it zh hi ko ar ru nl pl id tr vi".split()
 DIAL = r"(?:[0-9]{2,16}|\+[1-9][0-9]{5,14})"
 
@@ -199,6 +200,13 @@ class Store:
             require((optional and not a) or re.fullmatch(DIAL, a), "Check " + key)
             return a
 
+        def destination(key, optional=False):
+            a = s(key)
+            ref = split_target(a)
+            require((optional and not a) or re.fullmatch(DIAL, a) or
+                    (ref and self.get(t, *ref)), "Check " + key)
+            return a
+
         def flag(key, default=False):
             return x.get(key, default) is True
 
@@ -212,6 +220,7 @@ class Store:
             "lead": r"[a-zA-Z0-9_-]{1,40}",
             "trunk": r"[a-zA-Z0-9_-]{1,40}",
             "campaign": r"[a-zA-Z0-9_-]{1,40}",
+            "froute": KEY, "fgroup": KEY, "ingress": KEY,
         }.get(k, DIAL)
         require(re.fullmatch(pat, i, flags=re.ASCII), "Check the number or identifier")
         old = self.get(t, k, i)
@@ -270,6 +279,41 @@ class Store:
                 inbound=flag("inbound"),
                 outbound=flag("outbound"),
             )
+        if k == "froute":
+            host = str(ipaddress.IPv4Address(s("host")))
+            require(permitted_ip(host), "Destination IP not in RELAY_FORWARD_NETWORKS")
+            price = money(x.get("price", 0))
+            require(0 <= price <= 4_000_000_000, "Check forwarding rate")
+            a.update(host=host, port=num("port", 5060, 1024, 65535),
+                     user=dial("user", True), caller=dial("caller", True),
+                     timeout=num("timeout", 30, 5, 90),
+                     limit=num("limit", 10, 1, 128), price=price / 1e6,
+                     block=num("block", 60, 1, 60), probe=flag("probe"))
+        if k == "fgroup":
+            ids = list(dict.fromkeys(v.strip() for v in s("members", "", 1000).split(",") if v.strip()))
+            require(1 <= len(ids) <= 20 and all(self.get(t, "froute", v) for v in ids),
+                    "Choose 1–20 existing forwarding routes")
+            strategy = s("strategy", "priority")
+            require(strategy in ("priority", "round-robin"), "Check route strategy")
+            a.update(members=",".join(ids), strategy=strategy,
+                     limit=num("limit", 20, 1, 128))
+        if k == "ingress":
+            host = str(ipaddress.IPv4Address(s("host")))
+            require(permitted_ip(host), "Source IP not in RELAY_FORWARD_NETWORKS")
+            port = num("port", 5060, 1024, 65535)
+            prefix = s("prefix")
+            require(PREFIX.fullmatch(prefix), "Enter an explicit numeric prefix (at least two digits)")
+            target = destination("target")
+            require(split_target(target), "Choose a forwarding route or route group")
+            for workspace in self.tenants():
+                for r in self.rows(workspace["id"], "ingress"):
+                    if workspace["id"] == t and r["id"] == i:
+                        continue
+                    if (r["host"], r["port"]) == (host, port):
+                        require(not (prefix.startswith(r["prefix"]) or r["prefix"].startswith(prefix)),
+                                "Overlapping ingress prefix for this source")
+            a.update(host=host, port=port, prefix=prefix, target=target,
+                     limit=num("limit", 20, 1, 128))
         if k == "rate":
             rate = money(x["price"])
             require(
@@ -284,14 +328,14 @@ class Store:
                     t == other["id"] or not self.get(other["id"], "did", i),
                     "DID already assigned",
                 )
-            a.update(target=dial("target"), trunk=s("trunk"))
+            a.update(target=destination("target"), trunk=s("trunk"))
         if k == "forward":
             action = s("when", "always")
             require(
                 action in ["always", "busy", "noanswer", "offline", "schedule"],
                 "Unknown forwarding condition",
             )
-            target = dial("target")
+            target = destination("target")
             require(i != target, "Forwarding loop")
             extras = [
                 v.strip() for v in s("alternates", "", 250).split(",") if v.strip()
@@ -312,9 +356,10 @@ class Store:
                     all(self.get(t, "extension", v) for v in [target, *extras]),
                     "Multiple destinations must be internal extensions",
                 )
-            fallback = dial("fallback", True)
+            fallback = destination("fallback", True)
             require(
                 not fallback
+                or split_target(target)
                 or target.startswith("+")
                 or self.get(t, "extension", target),
                 "For a queue, IVR or room, configure the fallback on that destination",
@@ -333,7 +378,7 @@ class Store:
                 strategy=strategy,
                 timeout=num("timeout", 20, 5, 90),
                 fallback=fallback,
-                closed=dial("closed", True),
+                closed=destination("closed", True),
             )
             require(a["closed"] != i, "Check closed destination")
         if k in ("campaign", "forward"):
@@ -364,7 +409,7 @@ class Store:
             )
             mode = s("mode", "round-robin")
             require(
-                mode in ["round-robin", "ordered", "simultaneous"], "Unknown strategy"
+                mode in ["round-robin", "ordered", "simultaneous", "longest-idle"], "Unknown strategy"
             )
             a.update(
                 members=",".join(members),

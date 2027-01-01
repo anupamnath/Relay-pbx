@@ -1,16 +1,16 @@
 # Implementation and test scope
 
-Relay 0.2 is a private-network pilot. It combines common tasks from PBX, billing, dialer and forwarding products. It is not a complete replacement for FusionPBX, MagnusBilling, VICIdial or ViciBox. The project contains an independent call engine, not a fork of those applications or an installation ISO.
+Relay 0.3 is a private-network pilot. It combines common tasks from PBX, billing, dialer and forwarding products. It is not a complete replacement for FusionPBX, MagnusBilling, VICIdial or ViciBox. The project contains an independent call engine, not a fork of those applications or an installation ISO.
 
 | Area | Implemented | Outside this release |
 | --- | --- | --- |
 | Signaling and media | Authenticated SIP registration, basic incoming and outgoing dialogs, cancellation, hold by re-INVITE, BYE, RTP G.711 A-law and µ-law, telephone events, SIP INFO input and browser WebRTC | Full RFC coverage, SIP TLS, SRTP for desk phones, presence/BLF, SIP REFER, session timers, fax, video and general SDP negotiation |
 | PBX | Workspace-scoped numbers, IVR menus with uploaded prompts, voicemail, WAV recordings, hold, panel transfer to an available extension, rooms up to eight participants | Attended transfer, parking, provisioning, voicemail-to-email, recording retention policies, voicemail PIN retrieval and conference moderation |
-| Routing | Trusted IP trunks, exact DID matching, minute-based forwarding, fallback and internal ring lists, prefix rates, loop checks, ordered, simultaneous or rotating queues | Trunk digest registration, redundant trunk failover, carrier number inventory, arbitrary dialplan scripting and holiday calendars |
+| Routing | Trusted IP trunks, exact DID matching, minute-based forwarding, fallback and internal ring lists, prefix rates, loop checks, ordered, simultaneous, longest-idle or rotating queues; dedicated IP routes, source IP/port and prefix authorization, route groups, capacity and bulk assignment | Trunk digest registration, redundant trunk failover, carrier number inventory, arbitrary dialplan scripting and holiday calendars |
 | Contact center | Separate agent desk, group selection, agent state, manual, preview and progressive calling, CSV, due callbacks, retries, time windows, dispositions, contact locks, suppression and scripts | Predictive pacing, unattended dialing, skills routing, supervisor coaching, quality scoring, compliance automation and CRM integration |
 | Billing | Per-workspace prepaid balance and credit line, manual ledger entries, micro-USD rating with blocks, reservations, charged call records, CSV export | Subscription billing, payment collection, fiscal invoices, taxation, resellers, least-cost comparison across carriers, multiple currencies and accounting-grade reconciliation |
 | Administration | Global administrator, named portal accounts, constrained delegation, module and resource rights, email codes via SMTP, password changes, audit and SQLite | Enterprise SSO, passkeys, administrator MFA, high availability, replication and independent security review |
-| Interpretation | Two sessions per call, live caption output and direct-audio fallback | Offline language models, verified provider results, conference interpretation, speaker cloning and quality guarantees |
+| Interpretation | Two native translation sessions or configurable STT/LLM/TTS pipeline, live caption output and direct-audio fallback | Offline language models, verified provider results, conference interpretation, speaker cloning and quality guarantees |
 
 The main dashboard counts completed calls including voicemail in its answer rate and averages answered durations. The live counter is separate. Live timers start at call setup. Internal traffic shares the inbound series when present. Dashboard data is calculated from the latest 10,000 visible CDRs. The permission-filtered CSV export includes up to 100,000 records. The sample site uses an isolated data adapter, with no carrier, balance, microphone, database or translation service.
 
@@ -24,6 +24,7 @@ The main dashboard counts completed calls including voicemail in its answer rate
 | sip.py | Registrar, two-leg SIP signaling, SDP selection and per-leg RTP sockets |
 | switch.py | Call state, destination resolution, conferences, media clock, recording and charge settlement |
 | media.py | Browser audio, frame buffers, native ABI, interpreter streams and resampling |
+| routing.py and providers.py | Forwarding policy and provider profile validation |
 | store.py | SQLite configuration, credential records, balances, reservations, audit and CDRs |
 | native/switchcore | Blood implementation of RTP payload bounds, sequence handling, mixed audio and rating |
 | native/p2p_core | Pinned Blood P2P types, datagram classifier and serial arithmetic used by the native library |
