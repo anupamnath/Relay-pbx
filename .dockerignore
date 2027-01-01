@@ -1,0 +1,14 @@
+*
+!*.py
+!requirements.lock
+!native
+!native/**
+!web
+!web/**
+!tests
+!tests/**
+**/__pycache__/
+!LICENSE
+!NOTICE
+!legal/
+!legal/**

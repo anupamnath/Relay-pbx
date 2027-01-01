@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a feature, integration, tutorial or test
+title: "[Idea]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution and alternatives
+    validations:
+      required: true
+  - type: textarea
+    id: tests
+    attributes:
+      label: How should the change be verified?
+      description: Include privacy, authentication, tenant isolation or media considerations where relevant.

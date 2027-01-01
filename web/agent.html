@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#14241f" />
+    <title>Relay PBX • Agent desk</title>
+    <link rel="icon" href="brand.svg" />
+    <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="portal.css" />
+  </head>
+  <body class="deskPage">
+    <audio id="remote" autoplay></audio>
+    <div id="root">
+      <div class="loading">
+        <img src="brand.svg" width="44" alt="" />Relay PBX
+      </div>
+    </div>
+    <dialog id="modal" aria-labelledby="dialogtitle"></dialog>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+    <script src="icons.js"></script>
+    <script src="portal.js"></script>
+    <script src="agent.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

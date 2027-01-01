@@ -1,0 +1,35 @@
+test_agent_cannot_reconfigure_calls (tests.test_relay.Tests.test_agent_cannot_reconfigure_calls) ... ok
+test_agent_page_and_export_filter (tests.test_relay.Tests.test_agent_page_and_export_filter) ... ok
+test_caller_cancel (tests.test_relay.Tests.test_caller_cancel) ... ok
+test_campaign_suppression_and_credit_exclusion (tests.test_relay.Tests.test_campaign_suppression_and_credit_exclusion) ... ok
+test_carrier_routing_and_rating (tests.test_relay.Tests.test_carrier_routing_and_rating) ... ok
+test_claim_callback_priority_and_consent (tests.test_relay.Tests.test_claim_callback_priority_and_consent) ... ok
+test_conference (tests.test_relay.Tests.test_conference) ... ok
+test_delegation_and_resource_scope (tests.test_relay.Tests.test_delegation_and_resource_scope) ... ok
+test_email_code_verified_once_and_revoked (tests.test_relay.Tests.test_email_code_verified_once_and_revoked) ... ok
+test_email_codes_disabled_unconfigured (tests.test_relay.Tests.test_email_codes_disabled_unconfigured) ... ok
+test_inbound_carrier_did (tests.test_relay.Tests.test_inbound_carrier_did) ... ok
+test_inbound_group_assignment (tests.test_relay.Tests.test_inbound_group_assignment) ... ok
+test_inbound_scheduled_forward_closed_branch (tests.test_relay.Tests.test_inbound_scheduled_forward_closed_branch) ... ok
+test_ivr_queue_transfer (tests.test_relay.Tests.test_ivr_queue_transfer) ... ok
+test_loop_rejection (tests.test_relay.Tests.test_loop_rejection) ... ok
+test_missing_otp_transport_fails_closed (tests.test_relay.Tests.test_missing_otp_transport_fails_closed) ... ok
+test_native (tests.test_relay.Tests.test_native) ... ok
+test_overnight_and_callback_clocks (tests.test_relay.Tests.test_overnight_and_callback_clocks) ... ok
+test_panel_config_and_restricted_audio (tests.test_relay.Tests.test_panel_config_and_restricted_audio) ... ok
+test_progressive_real_call_and_wrap (tests.test_relay.Tests.test_progressive_real_call_and_wrap) ... ok
+test_rejoin_disposition_and_private_callback (tests.test_relay.Tests.test_rejoin_disposition_and_private_callback) ... ok
+test_ring_list_and_fallback (tests.test_relay.Tests.test_ring_list_and_fallback) ... ok
+test_session_roles_isolation_and_csv (tests.test_relay.Tests.test_session_roles_isolation_and_csv) ... ok
+test_sip_registration_forward_audio_bye_and_record (tests.test_relay.Tests.test_sip_registration_forward_audio_bye_and_record) ... ok
+test_smtp_settings_and_password_change (tests.test_relay.Tests.test_smtp_settings_and_password_change) ... ok
+test_tenant_local_registration (tests.test_relay.Tests.test_tenant_local_registration) ... ok
+test_translation_transport (tests.test_relay.Tests.test_translation_transport) ... ok
+test_voicemail (tests.test_relay.Tests.test_voicemail) ... ok
+test_webrtc_to_sip (tests.test_relay.Tests.test_webrtc_to_sip) ... ok
+test_wrong_password_and_no_external_by_default (tests.test_relay.Tests.test_wrong_password_and_no_external_by_default) ... ok
+
+----------------------------------------------------------------------
+Ran 30 tests in 25.174s
+
+OK

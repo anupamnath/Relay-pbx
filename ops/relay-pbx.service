@@ -1,0 +1,26 @@
+[Unit]
+Description=Relay PBX private pilot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relaypbx
+Group=relaypbx
+WorkingDirectory=/opt/relay-pbx
+ExecStart=/opt/relay-pbx/relay-pbx
+EnvironmentFile=/etc/relay-pbx.env
+Environment=RELAY_DATA=/var/lib/relay-pbx
+StateDirectory=relay-pbx
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+[Install]
+WantedBy=multi-user.target

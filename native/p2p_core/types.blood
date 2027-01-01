@@ -1,0 +1,282 @@
+/// Core address, handle, error, demux, saturating-time, and RFC 1982 serial-number primitives.
+namespace p2p_core
+
+/// An IPv4 or IPv6 host address without scope ID.
+@derive(Copy, Eq)
+pub enum IpAddr {
+    V4 { octets: [u8; 4] }
+    V6 { octets: [u8; 16] }
+}
+
+impl std.Show for IpAddr {
+    fn show(x: IpAddr, mut s: str) {
+        match x {
+            IpAddr.V4 { octets } => {
+                for i in 0u64..4 {
+                    if i > 0 { s.push_byte('.') }
+                    s.push_u64(octets[i].to_u64())
+                }
+            }
+            IpAddr.V6 { octets } => {
+                for i in 0u64..8 {
+                    if i > 0 { s.push_byte(':') }
+                    std.enc.push_hex(mut s, octets[i * 2..i * 2 + 2], 2)
+                }
+            }
+        }
+    }
+}
+
+priv fn mc_is_v4_mapped(o: [u8; 16]) -> bool {
+    o[0] == 0 && o[1] == 0 && o[2] == 0 && o[3] == 0 && o[4] == 0
+        && o[5] == 0 && o[6] == 0 && o[7] == 0 && o[8] == 0 && o[9] == 0
+        && o[10] == 0xff && o[11] == 0xff
+}
+
+priv fn mc_v4_from_mapped(o: [u8; 16]) -> [u8; 4] {
+    [o[12], o[13], o[14], o[15]]
+}
+
+priv fn mc_v4_is_loopback(o: [u8; 4]) -> bool { o[0] == 127 }
+
+priv fn mc_v4_is_private(o: [u8; 4]) -> bool {
+    o[0] == 10 || (o[0] == 172 && (o[1] & 0xf0) == 16) || (o[0] == 192 && o[1] == 168)
+}
+
+priv fn mc_v4_is_unspecified(o: [u8; 4]) -> bool {
+    o[0] == 0 && o[1] == 0 && o[2] == 0 && o[3] == 0
+}
+
+priv fn mc_v4_is_link_local(o: [u8; 4]) -> bool { o[0] == 169 && o[1] == 254 }
+
+priv fn mc_v4_is_multicast(o: [u8; 4]) -> bool { (o[0] & 0xf0) == 224 }
+
+/// Constructs an IPv4 address from a host-order 32-bit value (most-significant byte first).
+pub fn IpAddr.from_v4_u32(v: u32) -> IpAddr {
+    IpAddr.V4 {
+        octets: [
+            ((v >> 24) & 0xff).to_u8(),
+            ((v >> 16) & 0xff).to_u8(),
+            ((v >> 8) & 0xff).to_u8(),
+            (v & 0xff).to_u8(),
+        ],
+    }
+}
+
+/// Returns the big-endian 32-bit integer value for IPv4 addresses, or `.None` for IPv6.
+pub fn IpAddr.to_v4_u32(ip: IpAddr) -> Option<u32> {
+    match ip {
+        IpAddr.V4 { octets } => .Some(
+            (octets[0].to_u32() << 24)
+                | (octets[1].to_u32() << 16)
+                | (octets[2].to_u32() << 8)
+                | octets[3].to_u32()
+        )
+        IpAddr.V6 { .. } => .None
+    }
+}
+
+/// Returns true iff `ip` is IPv4.
+pub fn IpAddr.is_v4(ip: IpAddr) -> bool { ip is IpAddr.V4 { .. } }
+
+/// Returns true iff `ip` is IPv6.
+pub fn IpAddr.is_v6(ip: IpAddr) -> bool { ip is IpAddr.V6 { .. } }
+
+/// Returns true for loopback addresses, including IPv4-mapped `::ffff:127.0.0.0/8` (SSRF-safe).
+pub fn IpAddr.is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr.V4 { octets } => mc_v4_is_loopback(octets)
+        IpAddr.V6 { octets } => {
+            if mc_is_v4_mapped(octets) { return mc_v4_is_loopback(mc_v4_from_mapped(octets)) }
+            let zero_hi: bool = true
+            for i in 0u64..15 {
+                if octets[i] != 0 { zero_hi = false }
+            }
+            zero_hi && octets[15] == 1
+        }
+    }
+}
+
+/// Returns true for RFC 1918 IPv4, RFC 4193 IPv6 ULA (`fc00::/7`), and IPv4-mapped RFC 1918.
+pub fn IpAddr.is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr.V4 { octets } => mc_v4_is_private(octets)
+        IpAddr.V6 { octets } => {
+            if mc_is_v4_mapped(octets) { return mc_v4_is_private(mc_v4_from_mapped(octets)) }
+            (octets[0] & 0xfe) == 0xfc
+        }
+    }
+}
+
+/// Returns true for `0.0.0.0`, `::`, and IPv4-mapped `::ffff:0.0.0.0`.
+pub fn IpAddr.is_unspecified(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr.V4 { octets } => mc_v4_is_unspecified(octets)
+        IpAddr.V6 { octets } => {
+            if mc_is_v4_mapped(octets) { return mc_v4_is_unspecified(mc_v4_from_mapped(octets)) }
+            let all_zero: bool = true
+            for i in 0u64..16 {
+                if octets[i] != 0 { all_zero = false }
+            }
+            all_zero
+        }
+    }
+}
+
+/// Returns true for `169.254.0.0/16`, `fe80::/10`, and IPv4-mapped `169.254.0.0/16`.
+pub fn IpAddr.is_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr.V4 { octets } => mc_v4_is_link_local(octets)
+        IpAddr.V6 { octets } => {
+            if mc_is_v4_mapped(octets) { return mc_v4_is_link_local(mc_v4_from_mapped(octets)) }
+            octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80
+        }
+    }
+}
+
+/// Returns true for `224.0.0.0/4`, `ff00::/8`, and IPv4-mapped `224.0.0.0/4`.
+pub fn IpAddr.is_multicast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr.V4 { octets } => mc_v4_is_multicast(octets)
+        IpAddr.V6 { octets } => {
+            if mc_is_v4_mapped(octets) { return mc_v4_is_multicast(mc_v4_from_mapped(octets)) }
+            octets[0] == 0xff
+        }
+    }
+}
+
+/// Transport socket endpoint pairing an IP address with a UDP/TCP port.
+@derive(Copy, Eq, Show)
+pub struct SocketAddr {
+    ip: IpAddr
+    port: u16
+}
+
+/// Generation-stamped connection slot handle (`gen >= 1` is valid; `0` is null).
+@derive(Copy, Eq, Show)
+pub struct ConnId {
+    slot: u32
+    gen: u64
+}
+
+/// Generation-stamped peer slot handle (`gen >= 1` is valid; `0` is null).
+@derive(Copy, Eq, Show)
+pub struct PeerId {
+    slot: u32
+    gen: u64
+}
+
+/// Generation-stamped stream slot handle (`gen >= 1` is valid; `0` is null).
+@derive(Copy, Eq, Show)
+pub struct StreamId {
+    slot: u32
+    gen: u64
+}
+
+/// Generation-stamped TURN allocation slot handle (`gen >= 1` is valid; `0` is null).
+@derive(Copy, Eq, Show)
+pub struct AllocId {
+    slot: u32
+    gen: u64
+}
+
+pub fn ConnId.is_valid(id: ConnId) -> bool { id.gen >= 1 }
+pub fn PeerId.is_valid(id: PeerId) -> bool { id.gen >= 1 }
+pub fn StreamId.is_valid(id: StreamId) -> bool { id.gen >= 1 }
+pub fn AllocId.is_valid(id: AllocId) -> bool { id.gen >= 1 }
+
+/// Active transport path selection mode for a connection.
+@derive(Copy, Eq, Show)
+pub enum PathMode {
+    None
+    Relay
+    DirectV4
+    DirectV6
+    DirectLan
+}
+
+/// Non-blocking outbound send outcome for `Link.Carrier`.
+@derive(Copy, Eq, Show)
+pub enum SendResult {
+    Sent
+    WouldBlock
+    Full
+    Closed
+    InvalidFormat
+}
+
+/// RFC 7983 first-byte packet demultiplexing classification.
+@derive(Copy, Eq, Show)
+pub enum DemuxKind {
+    Stun
+    Dtls
+    ChannelData
+    Unknown
+}
+
+/// Shared error domain for pure `blood-p2p` protocol and crypto operations.
+@derive(Copy, Eq, Show)
+pub enum P2pErr {
+    InvalidFormat
+    Truncated
+    TooLarge
+    BadAuth
+    BadChecksum
+    BadState
+    Replay
+    Expired
+    Unsupported
+    Full
+    Closed
+    NotFound
+    Crypto
+    RateLimited
+    Forbidden
+    RoleConflict
+    UnknownAttr
+}
+
+/// Classifies an incoming UDP datagram per RFC 7983 (`0..=3` STUN, `20..=63` DTLS, `64..=79` ChannelData).
+pub fn mc_demux(pkt: [u8]) -> DemuxKind {
+    if pkt.len() == 0 { return .Unknown }
+    let b: u8 = pkt[0]
+    if b <= 3 {
+        .Stun
+    } else if b >= 20 && b <= 63 {
+        .Dtls
+    } else if b >= 64 && b <= 79 {
+        .ChannelData
+    } else {
+        .Unknown
+    }
+}
+
+/// Saturating unsigned addition for monotonic timestamps and deadlines.
+@inline
+pub fn mc_sat_add(a: u64, b: u64) -> u64 { a.saturating_add(b) }
+
+/// Saturating unsigned subtraction for monotonic timestamps and deadlines.
+@inline
+pub fn mc_sat_sub(a: u64, b: u64) -> u64 { a.saturating_sub(b) }
+
+/// RFC 1982 wrap-safe strict less-than on 32-bit serial numbers (midpoint `0x80000000` is false).
+@inline
+pub fn mc_seq32_lt(a: u32, b: u32) -> bool {
+    let d: u32 = b.wrapping_sub(a)
+    d != 0 && d < 0x80000000
+}
+
+/// RFC 1982 wrap-safe less-than-or-equal on 32-bit serial numbers.
+@inline
+pub fn mc_seq32_le(a: u32, b: u32) -> bool { a == b || mc_seq32_lt(a, b) }
+
+/// RFC 1982 wrap-safe strict less-than on 16-bit serial numbers (midpoint `0x8000` is false).
+@inline
+pub fn mc_seq16_lt(a: u16, b: u16) -> bool {
+    let d: u16 = b.wrapping_sub(a)
+    d != 0 && d < 0x8000
+}
+
+/// RFC 1982 wrap-safe less-than-or-equal on 16-bit serial numbers.
+@inline
+pub fn mc_seq16_le(a: u16, b: u16) -> bool { a == b || mc_seq16_lt(a, b) }

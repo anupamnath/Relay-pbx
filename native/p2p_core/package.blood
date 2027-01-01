@@ -1,0 +1,1 @@
+Package { name: "p2p_core", caps: [], test_caps: [] }

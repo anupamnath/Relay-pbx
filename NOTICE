@@ -1,0 +1,18 @@
+Relay PBX
+Copyright (c) 2026-2027 Relay PBX contributors
+
+The original project code and documentation are licensed under the GNU General
+Public License, version 3 (GPL-3.0-only), as set out in LICENSE.
+
+Third-party components are not relicensed by this notice.
+- Blood and Blood P2P: MIT; see legal/LICENSE, legal/Blood-P2P.txt,
+  legal/THIRD-PARTY-NOTICES.md and legal/UNICODE-LICENSE.txt.
+- Inter font: SIL Open Font License; see legal/Inter.txt.
+- Lucide icons: see legal/Lucide.txt (applicable upstream license notices).
+- Python dependencies: installed separately under their respective licenses.
+  See docs/SOURCES.md and requirements.lock for the source references and versions.
+
+The included native/librelay.so is built from the accompanying Blood sources.
+See native/build.sh and docs/SOURCES.md for rebuild instructions.
+
+No affiliation with or endorsement by any third-party PBX or carrier is implied.

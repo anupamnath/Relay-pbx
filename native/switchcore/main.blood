@@ -1,0 +1,81 @@
+/// The small native media and rating boundary. Only fixed-width values and byte spans cross it.
+namespace switchcore
+pub fn main() -> i32 { 0 }
+
+@export("relay_abi")
+pub fn relay_abi() -> u32 { 1 }
+
+/// Return the packed start and length of a valid RTP v2 payload, or zero.
+@export("relay_rtp")
+pub fn relay_rtp(packet: [u8]) -> u32 {
+    let size = packet.len()
+    if size < 12 || size > 65535 { return 0 }
+    if p2p_core.mc_demux(packet) != p2p_core.DemuxKind.Unknown { return 0 }
+    if (packet[0] >> 6) != 2 || (packet[1] >= 192 && packet[1] <= 223) { return 0 }
+    let pos: u64 = 12 + 4 * (packet[0] & 15).to_u64()
+    if pos > size { return 0 }
+    if (packet[0] & 16) != 0 {
+        if pos + 4 > size { return 0 }
+        pos += 4 + 4 * (256 * packet[pos + 2].to_u64() + packet[pos + 3].to_u64())
+    }
+    let end = size
+    if (packet[0] & 32) != 0 {
+        let padding = packet[size - 1].to_u64()
+        if padding == 0 || padding >= size { return 0 }
+        end -= padding
+    }
+    if pos >= end { return 0 }
+    (pos.to_u32() << 16) | (end - pos).to_u32()
+}
+
+@export("relay_newer")
+pub fn relay_newer(old: u16, next: u16) -> u32 {
+    if p2p_core.mc_seq16_lt(old, next) { 1 } else { 0 }
+}
+
+/// Per-minute micro-units, billed in rounded-up blocks with one final rounding.
+@export("relay_cost")
+pub fn relay_cost(seconds: u32, rate: u32, block: u32) -> u64 {
+    if seconds == 0 || rate == 0 || block == 0 || block > 3600 || seconds > 86400 { return 0 }
+    let b = block.to_u64()
+    let billed = ((seconds.to_u64() + b - 1) / b) * b
+    (billed * rate.to_u64() + 59) / 60
+}
+
+/// Signed 16-bit PCM in little-endian order. The mix is saturated, never wrapped.
+@export("relay_mix")
+pub fn relay_mix(left: [u8], right: [u8], mut output: [u8]) -> u32 {
+    if left.len() != right.len() || output.len() != left.len() || left.len() > 65535 || left.len() % 2 != 0 { return 0 }
+    for j in 0..(left.len() / 2) {
+        let i = j * 2
+        let v = sample(left, i) + sample(right, i)
+        let clipped: i32 = if v > 32767 { 32767 } else if v < -32768 { -32768 } else { v }
+        let word = (clipped + 65536).to_u32() & 65535
+        output[i] = (word & 255).to_u8()
+        output[i + 1] = (word >> 8).to_u8()
+    }
+    left.len().to_u32()
+}
+
+priv fn sample(data: [u8], i: u64) -> i32 {
+    let x = data[i].to_i32() + data[i + 1].to_i32() * 256
+    if x >= 32768 { x - 65536 } else { x }
+}
+
+test "payload bounds" {
+    assert relay_rtp([128, 0, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4, 255]) == 786433
+    assert relay_rtp([144, 0, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4, 255]) == 0
+}
+test "sequence wraps" {
+    assert relay_newer(65535, 0) == 1
+    assert relay_newer(0, 0) == 0
+    assert relay_newer(0, 65535) == 0
+}
+test "round on increments" {
+    assert relay_cost(61, 20000, 6) == 22000
+}
+test "saturating mix" {
+    let dst: Vec<u8> = [0,0,0,0]
+    assert relay_mix([255,127,0,128], [1,0,255,255], mut dst) == 4
+    assert dst[0] == 255 && dst[1] == 127 && dst[2] == 0 && dst[3] == 128
+}

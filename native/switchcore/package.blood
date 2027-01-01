@@ -1,0 +1,7 @@
+Package {
+    name: "switchcore"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["relay_*"] }
+    deps: [Dep { name: "p2p_core", caps: [] }]
+}

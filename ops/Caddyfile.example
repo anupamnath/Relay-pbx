@@ -1,0 +1,5 @@
+# Use your actual internal hostname, a certificate trusted by clients and a firewall.
+# Also set RELAY_ORIGIN on the PBX to the exact HTTPS origin, without a trailing slash.
+pbx.example.org {
+    reverse_proxy 127.0.0.1:8080
+}

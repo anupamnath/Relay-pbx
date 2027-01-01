@@ -1,0 +1,15 @@
+services:
+  relay:
+    build: .
+    image: relay-pbx:0.2
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    volumes:
+      - state:/var/lib/relay
+    env_file: [.env]
+volumes:
+  state:
